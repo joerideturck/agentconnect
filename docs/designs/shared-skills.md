@@ -664,6 +664,29 @@ identity check, and an anonymous source off GitHub by one scoped
   types, and extraction inventory. Links and special files are rejected.
   Repository metadata never enters the local source snapshot.
 
+Daemon acquisition and builds are reused across workspaces, since a
+session-isolated agent installs into every new session's workspace:
+
+- **One download per commit.** The workspace install acquires Git sources
+  through the daemon's Git skill source cache, as the sandbox reconcile does.
+  Sources of one repository at one commit share one download, and a later
+  session re-proves the agent's access instead of downloading. One passed
+  access check answers that agent's hits on the repository for a minute.
+- **One build per content.** What the CLI built from a source is kept in a
+  daemon-owned build cache (`skills/built-skill-cache.ts`), keyed by the
+  source's content digest, the selection, the runtime and the CLI. A later
+  install of the same content copies the recorded bundles instead of running
+  the CLI. A copied entry is checked against its receipts, so a damaged one
+  costs a rebuild, and publication still re-hashes every file. Entries unused
+  for a day are evicted. A cached source tree's digest is remembered by its
+  real path and directory identity, so it is hashed once per commit.
+- **Upload to an executor or older shim.** Files go up to 16 at a time
+  (`skills/skill-upload-scheduler.ts`). A shim that advertises
+  `cluster-skills-archive-v1` takes an operation's declared files as one gzip
+  stream of length-prefixed records (`skills/skill-archive.ts`), inflated no
+  further than the declared sizes and checked record by record as its own
+  upload would be. Shims without the feature keep the per-file upload.
+
 For every resulting local snapshot, invoke the same locally installed binary:
 
 ```text
