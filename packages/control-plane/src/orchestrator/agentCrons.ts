@@ -230,7 +230,9 @@ export class AgentCronService {
         trigger: input.trigger,
         enabled: input.enabled ?? existing?.enabled ?? true,
         ...(until ? { until } : {}),
-        ...(editor ? { lastModifiedByUserId: editor } : { readsAsNoPerson: true })
+        ...(editor ? { lastModifiedByUserId: editor } : { readsAsNoPerson: true }),
+        // Qai fork only: an edit keeps who the cron was saved for.
+        ...(!existing?.ownerSlackUserId && input.ownerSlackUserId ? { ownerSlackUserId: input.ownerSlackUserId } : {})
       })
       const cron = await upserted.catch((err: unknown) => {
         if (err instanceof OrgMembershipMissing) return null

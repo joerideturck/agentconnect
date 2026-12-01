@@ -10201,6 +10201,8 @@ export class Daemon {
   ): Promise<{ email?: string; slackUserId?: string } | undefined> {
     const owner = this.cpCrons?.ownerOf(cronId)
     if (owner?.email) return { email: owner.email }
+    // Qai fork only: a schedule an agent saved for a Slack person runs on that person's sign-in.
+    if (owner?.slackUserId) return { slackUserId: owner.slackUserId }
     const target = owner?.target
     if (target?.platform !== 'slack' || !target.channel.startsWith('D')) return undefined
     const conn = this.replyConnFor(agentId, target.integrationId) as Partial<SlackConnection> | undefined
