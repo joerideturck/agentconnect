@@ -168,6 +168,8 @@ const cron = {
   targetPlatform: 'slack',
   targetChannel: null,
   targetIntegrationId: null,
+  targetThread: null,
+  ownerSlackUserId: null,
   trigger: 'daily',
   enabled: true,
   lastRunAt: null,
