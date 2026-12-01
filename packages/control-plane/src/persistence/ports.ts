@@ -4236,6 +4236,8 @@ export interface UpsertCronInput {
   /** The agent integration whose connection posts the anchor (validated against
    *  the cron's agent at the API); absent ⇒ daemon falls back to the first. */
   targetIntegrationId?: IntegrationId
+  /** Qai fork only: the Slack person an agent saved this cron for; absent on an edit keeps the stored one. */
+  ownerSlackUserId?: string
   trigger: CronUpsert['trigger']
   enabled?: boolean
   /** Its last run is the last one at or before this; absent ⇒ no end, on an edit too. */
@@ -4264,6 +4266,7 @@ export interface CronRecord {
   targetPlatform: Platform
   targetChannel: string | null
   targetIntegrationId: IntegrationId | null // null ⇒ legacy / integration uninstalled (SetNull)
+  ownerSlackUserId: string | null // Qai fork only: the Slack person an agent saved it for
   trigger: string
   enabled: boolean
   /** Its last run is the last one at or before this; after it the cron stays, ended. Null ⇒ no end. */
