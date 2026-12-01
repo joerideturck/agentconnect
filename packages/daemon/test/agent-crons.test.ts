@@ -21,10 +21,18 @@ const slack = {
 } as unknown as SessionContext
 const webchat = { ...slack, platform: 'webchat', integrationId: undefined } as unknown as SessionContext
 
-function harness(result: AgentCronResult = { status: 'ok' }) {
+function harness(result: AgentCronResult = { status: 'ok' }, askers?: string[]) {
   const sent: AgentCronReq[] = []
   const deps = {
     gatewayFor: () => undefined,
+    ...(askers
+      ? {
+          readAskers: async () => ({
+            people: askers.map((userId) => ({ kind: 'member', platform: 'slack', integrationId: INTEGRATION, userId })),
+            nobody: false
+          })
+        }
+      : {}),
     agentCrons: {
       offered: (ctx: SessionContext) => ctx.thread !== 'off',
       call: async (_ctx: SessionContext, req: AgentCronReq) => {
@@ -88,6 +96,22 @@ describe('the agent cron tools', () => {
         deps
       )
     ).rejects.toThrow(/no chat integration/)
+  })
+
+  it('records the one Slack person who asked for a new task, never on an edit (Qai fork)', async () => {
+    const one = harness({ status: 'ok' }, ['U1'])
+    await executeTool(slack, 'saveSchedule', { schedule: '0 9 * * *', timezone: 'UTC', prompt: 'p' }, one.deps)
+    await executeTool(
+      slack,
+      'saveSchedule',
+      { cronId: CRON, schedule: '0 9 * * *', timezone: 'UTC', prompt: 'p' },
+      one.deps
+    )
+    expect(one.sent[0]).toMatchObject({ cron: { ownerSlackUserId: 'U1' } })
+    expect('ownerSlackUserId' in (one.sent[1] as { cron: object }).cron).toBe(false)
+    const two = harness({ status: 'ok' }, ['U1', 'U2'])
+    await executeTool(slack, 'saveSchedule', { schedule: '0 9 * * *', timezone: 'UTC', prompt: 'p' }, two.deps)
+    expect('ownerSlackUserId' in (two.sent[0] as { cron: object }).cron).toBe(false)
   })
 
   it('keeps an edited task where it posts unless told otherwise', async () => {

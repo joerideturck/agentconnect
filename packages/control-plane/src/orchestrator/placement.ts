@@ -171,7 +171,9 @@ export function cronToUpsert(c: CronRecord): CronUpsert | null {
     ...((c.lastModifiedBy?.userId ?? c.createdByUserId)
       ? { askerUserId: c.lastModifiedBy?.userId ?? c.createdByUserId! }
       : {}),
-    ...(c.createdBy?.email && !isSyntheticEmail(c.createdBy.email) ? { ownerEmail: c.createdBy.email } : {})
+    ...(c.createdBy?.email && !isSyntheticEmail(c.createdBy.email) ? { ownerEmail: c.createdBy.email } : {}),
+    // Qai fork only: an agent-saved cron runs on the sign-in of the Slack person it was saved for.
+    ...(c.ownerSlackUserId ? { ownerSlackUserId: c.ownerSlackUserId } : {})
   }
 }
 
