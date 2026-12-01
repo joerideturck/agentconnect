@@ -24,6 +24,7 @@ function row(input: UpsertCronInput): CronRecord {
     targetChannel: input.targetChannel ?? null,
     targetIntegrationId: input.targetIntegrationId ?? null,
     targetThread: input.targetThread ?? null,
+    ownerSlackUserId: input.ownerSlackUserId ?? null,
     trigger: input.trigger,
     enabled: input.enabled ?? true,
     lastRunAt: null,
@@ -101,6 +102,17 @@ describe('an agent’s own crons', () => {
     ])
       expect((await service.save(agent, input)).status).toBe('refused')
     expect(crons.size).toBe(0)
+  })
+
+  it('stores the Slack person a new cron was saved for (Qai fork)', async () => {
+    const { service, crons } = harness()
+    const saved = await service.save(agent, {
+      schedule: '0 9 * * *',
+      timezone: 'UTC',
+      trigger: 'p',
+      ownerSlackUserId: 'U1'
+    })
+    expect(crons.get(saved.cron!.cronId)?.ownerSlackUserId).toBe('U1')
   })
 
   it('edits and deletes any cron bound to it, never another agent’s', async () => {

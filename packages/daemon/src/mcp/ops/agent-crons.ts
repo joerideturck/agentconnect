@@ -11,6 +11,7 @@ import { offersThreadUpdates } from '../../platforms/thread-keys.js'
 import { parseArgs, requiredString } from './args.js'
 import type { SessionContext, ToolHandler } from './context.js'
 import type { GatewayDeps } from './gateway.js'
+import type { PlaceAccessDeps } from './place-gate.js'
 
 export interface AgentCronToolDeps {
   agentCrons?: {
@@ -20,6 +21,15 @@ export interface AgentCronToolDeps {
   }
   deliveryThreadNow?: GatewayDeps['deliveryThreadNow']
   deliveryChannelNow?: GatewayDeps['deliveryChannelNow']
+  readAskers?: PlaceAccessDeps['readAskers']
+}
+
+/** Qai fork only: the one Slack person behind this turn, read from the turn itself; none when no one or several are. */
+async function slackAskerOf(ctx: SessionContext, deps: AgentCronToolDeps): Promise<string | undefined> {
+  const askers = await deps.readAskers?.(ctx).catch(() => undefined)
+  const slack = (askers?.people ?? []).filter((p) => p.kind === 'member' && p.platform === 'slack')
+  const ids = new Set(slack.map((p) => p.userId))
+  return ids.size === 1 ? [...ids][0] : undefined
 }
 
 const OFFSET_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/
@@ -159,6 +169,8 @@ export const saveSchedule: ToolHandler<AgentCronToolDeps> = async (ctx, args, de
       : a.postHere === false || a.cronId === undefined
         ? null
         : undefined
+  // Qai fork only: a new schedule records who asked for it, so its runs use their own model sign-in.
+  const ownerSlackUserId = a.cronId === undefined ? await slackAskerOf(ctx, deps) : undefined
   const result = await run(ctx, deps, 'saveSchedule', {
     op: 'save',
     agentId: ctx.agentId,
@@ -170,6 +182,7 @@ export const saveSchedule: ToolHandler<AgentCronToolDeps> = async (ctx, args, de
       timezone: a.timezone,
       trigger: a.prompt,
       ...(a.enabled !== undefined ? { enabled: a.enabled } : {}),
+      ...(ownerSlackUserId ? { ownerSlackUserId } : {}),
       ...(target !== undefined ? { target } : {})
     }
   })

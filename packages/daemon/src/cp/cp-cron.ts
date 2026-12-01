@@ -10,13 +10,16 @@ interface Entry {
   askerUserId?: string
   /** Its creator's email, whose own model sign-in its runs use when they saved one. */
   ownerEmail?: string
+  /** Qai fork only: the Slack person an agent saved it for. */
+  ownerSlackUserId?: string
 }
 
 const entryOf = (cron: CronUpsert): Entry => ({
   agentId: cron.agentId,
   cron: toCronDef(cron),
   ...(cron.askerUserId ? { askerUserId: cron.askerUserId } : {}),
-  ...(cron.ownerEmail ? { ownerEmail: cron.ownerEmail } : {})
+  ...(cron.ownerEmail ? { ownerEmail: cron.ownerEmail } : {}),
+  ...(cron.ownerSlackUserId ? { ownerSlackUserId: cron.ownerSlackUserId } : {})
 })
 
 export class CpCronRegistry {
@@ -52,11 +55,12 @@ export class CpCronRegistry {
   }
 
   /** Who a schedule's runs are for: its creator's email, and where it posts; undefined for a schedule not held. */
-  ownerOf(cronId: string): { email?: string; target?: CronDef['target'] } | undefined {
+  ownerOf(cronId: string): { email?: string; slackUserId?: string; target?: CronDef['target'] } | undefined {
     const entry = this.entries.get(cronId)
     if (!entry) return undefined
     return {
       ...(entry.ownerEmail ? { email: entry.ownerEmail } : {}),
+      ...(entry.ownerSlackUserId ? { slackUserId: entry.ownerSlackUserId } : {}),
       ...(entry.cron.target ? { target: entry.cron.target } : {})
     }
   }

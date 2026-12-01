@@ -54,6 +54,12 @@ describe('CpCronRegistry (memory-only)', () => {
     expect(reg.ownerOf('missing')).toBeUndefined()
   })
 
+  it('knows the Slack person an agent saved a schedule for (Qai fork)', () => {
+    const { reg } = makeReg()
+    reg.upsert(cron('c1', A1, { ownerSlackUserId: 'U123' }))
+    expect(reg.ownerOf('c1')).toEqual({ slackUserId: 'U123' })
+  })
+
   it('preserves platform/integration targets in the in-memory definition', () => {
     const { reg } = makeReg()
     reg.upsert(cron('c1', A1, { target: { platform: 'discord', channel: 'C1', integrationId: 'i1' } }))

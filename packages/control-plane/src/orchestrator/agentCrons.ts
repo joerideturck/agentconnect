@@ -171,7 +171,9 @@ export class AgentCronService {
               }
             : {}),
         trigger: input.trigger,
-        enabled: input.enabled ?? existing?.enabled ?? true
+        enabled: input.enabled ?? existing?.enabled ?? true,
+        // Qai fork only: an edit keeps who the cron was saved for.
+        ...(!existing?.ownerSlackUserId && input.ownerSlackUserId ? { ownerSlackUserId: input.ownerSlackUserId } : {})
       })
       this.deps.recomputeDuties?.(agent.orgId)
       this.audit(agent, 'cron/upsert', `cron ${cron.id} upserted by its agent`, {

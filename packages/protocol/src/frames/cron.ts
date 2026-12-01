@@ -47,7 +47,9 @@ export const CronUpsert = z.object({
   // The console user its runs read as (assistant-mode.md §5.5): its last human editor, else its creator; absent ⇒ no person.
   askerUserId: z.string().min(1).max(256).optional(),
   // Its creator's email, so a daemon can run the schedule on that person's own model sign-in; absent ⇒ no creator.
-  ownerEmail: z.string().min(3).max(320).optional()
+  ownerEmail: z.string().min(3).max(320).optional(),
+  // Qai fork only: the Slack person an agent saved the schedule for, whose own model sign-in its runs use when there is no creator email.
+  ownerSlackUserId: z.string().min(1).max(64).optional()
 })
 export type CronUpsert = z.infer<typeof CronUpsert>
 
@@ -145,6 +147,8 @@ export const AgentCronSave = z.object({
   timezone: z.string().min(1).max(100),
   trigger: z.string().min(1).max(20_000),
   enabled: z.boolean().optional(),
+  // Qai fork only: the one Slack person whose message the saving turn answers, set by the daemon from the turn, never by the model.
+  ownerSlackUserId: z.string().min(1).max(64).optional(),
   // A channel of one of the agent's integrations to post each run into, optionally inside one of its threads; null makes it headless, absent keeps an edited cron's.
   target: z
     .object({

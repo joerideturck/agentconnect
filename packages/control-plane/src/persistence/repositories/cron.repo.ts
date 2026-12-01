@@ -50,6 +50,7 @@ function toRecord(c: CronWithUsers): CronRecord {
     targetChannel: c.targetChannel,
     targetIntegrationId: c.targetIntegrationId ? IntegrationId(c.targetIntegrationId) : null,
     targetThread: c.targetThread,
+    ownerSlackUserId: c.ownerSlackUserId,
     trigger: c.trigger,
     enabled: c.enabled,
     lastRunAt: c.lastRunAt,
@@ -105,6 +106,7 @@ export class PgCronRepo implements CronRepo {
         create: {
           id: input.cronId,
           ...data,
+          ...(input.ownerSlackUserId ? { ownerSlackUserId: input.ownerSlackUserId } : {}),
           ...(input.createdByUserId ? { createdByUserId: input.createdByUserId } : {}),
           ...(input.lastModifiedByUserId ? { lastModifiedByUserId: input.lastModifiedByUserId } : {}),
           // Initial visibility on create only; the update branch never touches
@@ -114,6 +116,8 @@ export class PgCronRepo implements CronRepo {
         },
         update: {
           ...data,
+          // An edit never clears who the cron is for; only a new one names them.
+          ...(input.ownerSlackUserId ? { ownerSlackUserId: input.ownerSlackUserId } : {}),
           lastModifiedAt: new Date(),
           ...(input.lastModifiedByUserId ? { lastModifiedByUserId: input.lastModifiedByUserId } : {})
         },

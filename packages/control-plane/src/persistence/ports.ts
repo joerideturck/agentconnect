@@ -3540,6 +3540,8 @@ export interface UpsertCronInput {
   targetIntegrationId?: IntegrationId
   /** A thread root in `targetChannel` each run posts inside; absent ⇒ a new post at the channel root. */
   targetThread?: string
+  /** Qai fork only: the Slack person an agent saved this cron for; absent on an edit keeps the stored one. */
+  ownerSlackUserId?: string
   trigger: CronUpsert['trigger']
   enabled?: boolean
   /** Creator (WebUI user) — stamped on CREATE only; an edit through the same
@@ -3565,6 +3567,7 @@ export interface CronRecord {
   targetChannel: string | null
   targetIntegrationId: IntegrationId | null // null ⇒ legacy / integration uninstalled (SetNull)
   targetThread: string | null // null ⇒ each run starts a new post at the channel root
+  ownerSlackUserId: string | null // Qai fork only: the Slack person an agent saved it for
   trigger: string
   enabled: boolean
   lastRunAt: Date | null
