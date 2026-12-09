@@ -25,6 +25,8 @@ export interface AgentCronDeps {
   recomputeDuties?: (orgId: string) => void
   /** Re-judges the agent's open `cron` capability requests against its crons. */
   cronsChanged?: (agent: AgentRecord) => Promise<void>
+  /** Qai fork only: the org member who linked this Slack person on the agent's Slack bot, shown as a new cron's creator; undefined for none. */
+  consoleUserForSlack?: (agent: AgentRecord, slackUserId: string) => Promise<string | undefined>
   now?: () => Date
   log: { warn(obj: object, msg: string): void }
 }
@@ -142,6 +144,12 @@ export class AgentCronService {
       targetPlatform = toDbPlatform(integration.platform)
     }
 
+    // Qai fork only: a new cron saved for a Slack person shows the console user they linked as its creator.
+    const createdByUserId =
+      !existing && input.ownerSlackUserId
+        ? await this.deps.consoleUserForSlack?.(agent, input.ownerSlackUserId).catch(() => undefined)
+        : undefined
+
     const release = this.deps.mutations.tryBeginMutation(agent.id)
     if (!release) return refused('your agent is being moved; try again in a moment')
     try {
@@ -167,7 +175,8 @@ export class AgentCronService {
         trigger: input.trigger,
         enabled: input.enabled ?? existing?.enabled ?? true,
         // Qai fork only: an edit keeps who the cron was saved for.
-        ...(!existing?.ownerSlackUserId && input.ownerSlackUserId ? { ownerSlackUserId: input.ownerSlackUserId } : {})
+        ...(!existing?.ownerSlackUserId && input.ownerSlackUserId ? { ownerSlackUserId: input.ownerSlackUserId } : {}),
+        ...(createdByUserId ? { createdByUserId } : {})
       })
       this.deps.recomputeDuties?.(agent.orgId)
       this.audit(agent, 'cron/upsert', `cron ${cron.id} upserted by its agent`, {

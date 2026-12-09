@@ -14413,6 +14413,7 @@ export class Daemon {
   private turnMessageOf(entry: QueueEntry): TurnMessage {
     const cronId = entry.msg.source === 'cron' ? (entry.msg.cronRun?.cronId ?? entry.msg.roomOfCron) : undefined
     const userId = cronId ? this.cpCrons?.askerOf(cronId) : undefined
+    const slackPerson = cronId && !userId ? this.cronSlackPerson(entry.agentId, cronId) : undefined
     return {
       msg: entry.msg,
       ...(entry.integrationId ? { integrationId: entry.integrationId } : {}),
@@ -14420,8 +14421,23 @@ export class Daemon {
       ...((entry.webchat && entry.webchat.initiator !== 'agent') || entry.msg.platform === 'webchat'
         ? { console: true }
         : {}),
-      ...(userId ? { person: { kind: 'console' as const, userId } } : {})
+      ...(userId ? { person: { kind: 'console' as const, userId } } : slackPerson ? { person: slackPerson } : {})
     }
+  }
+
+  /**
+   * Qai fork only: the Slack person an agent saved a schedule for, as a member of the agent's Slack bot, while no
+   * console user has edited it. Slack itself then decides what the run may read and write, so it works for a person
+   * who never signed in to the console. The bot is the schedule's Slack target, else the agent's one Slack bot;
+   * none when the agent has several and the schedule names none.
+   */
+  private cronSlackPerson(agentId: string, cronId: string): ReadAsker | undefined {
+    const owner = this.cpCrons?.ownerOf(cronId)
+    if (!owner?.slackUserId) return undefined
+    const target = owner.target?.platform === 'slack' ? owner.target.integrationId : undefined
+    const slack = this.agents.get(agentId)?.integrations.filter((i) => i.platform === 'slack') ?? []
+    const bot = target ?? (slack.length === 1 ? slack[0]?.id : undefined)
+    return bot ? { kind: 'member', platform: 'slack', integrationId: bot, userId: owner.slackUserId } : undefined
   }
 
   /** A message folded into the live turn joins the people it reads for; recorded before the model can see it. */

@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { AgentId, CronId, IntegrationId, OrgId } from '../domain/ids.js'
 import type { AgentRecord, CronRecord, IntegrationRecord, UpsertCronInput } from '../persistence/ports.js'
-import { AgentCronService, wallClockIn } from './agentCrons.js'
+import { AgentCronService, wallClockIn, type AgentCronDeps } from './agentCrons.js'
 
 const ORG = OrgId('org-1')
 const AGENT = AgentId('3c4d5e6f-7081-4293-a4b5-c6d7e8f90a1b')
@@ -28,7 +28,7 @@ function row(input: UpsertCronInput): CronRecord {
     enabled: input.enabled ?? true,
     lastRunAt: null,
     createdBy: null,
-    createdByUserId: null,
+    createdByUserId: input.createdByUserId ?? null,
     visibility: 'org',
     sharedWith: [],
     createdAt: NOW,
@@ -37,7 +37,7 @@ function row(input: UpsertCronInput): CronRecord {
   } as CronRecord
 }
 
-function harness(existing: CronRecord[] = []) {
+function harness(existing: CronRecord[] = [], extra: Partial<AgentCronDeps> = {}) {
   const crons = new Map(existing.map((c) => [c.id as string, c]))
   const delivery = { cronUpsert: vi.fn(async () => {}), cronRemove: vi.fn(async () => {}) }
   const service = new AgentCronService({
@@ -65,7 +65,8 @@ function harness(existing: CronRecord[] = []) {
     delivery,
     mutations: { tryBeginMutation: () => () => {} },
     now: () => NOW,
-    log: { warn: () => {} }
+    log: { warn: () => {} },
+    ...extra
   })
   return { service, crons, delivery }
 }
@@ -112,6 +113,20 @@ describe('an agent’s own crons', () => {
       ownerSlackUserId: 'U1'
     })
     expect(crons.get(saved.cron!.cronId)?.ownerSlackUserId).toBe('U1')
+  })
+
+  it('shows the console user a Slack person linked as a new cron’s creator, never on an edit (Qai fork)', async () => {
+    const linked = vi.fn(async (_agent: AgentRecord, slackUserId: string) =>
+      slackUserId === 'U1' ? 'user-linked' : undefined
+    )
+    const { service, crons } = harness([], { consoleUserForSlack: linked })
+    const base = { schedule: '0 9 * * *', timezone: 'UTC', trigger: 'p' }
+    const saved = await service.save(agent, { ...base, ownerSlackUserId: 'U1' })
+    expect(crons.get(saved.cron!.cronId)?.createdByUserId).toBe('user-linked')
+    const unlinked = await service.save(agent, { ...base, ownerSlackUserId: 'U2' })
+    expect(crons.get(unlinked.cron!.cronId)?.createdByUserId).toBeNull()
+    await service.save(agent, { ...base, cronId: unlinked.cron!.cronId, ownerSlackUserId: 'U1' })
+    expect(linked).toHaveBeenCalledTimes(2)
   })
 
   it('edits and deletes any cron bound to it, never another agent’s', async () => {

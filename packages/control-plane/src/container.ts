@@ -1448,6 +1448,28 @@ export function buildContainer(
           cronsChanged: (agent) => capabilityRequests.orgChanged(agent.orgId, { kind: 'cron', agentId: agent.id }, null)
         }
       : {}),
+    // Qai fork only: the read rule's own chat-to-console match, on the agent's one Slack bot; called long after
+    // `logtoIdentity` below is built.
+    consoleUserForSlack: async (agent, slackUserId) => {
+      const slack = (await repos.integration.activeForAgents([agent.id])).filter((i) => i.platform === 'slack')
+      const [only] = slack
+      if (slack.length !== 1 || !only) return undefined
+      const access = await resolveReadAccess(
+        { agentId: agent.id, asker: { integrationId: only.id, memberId: slackUserId }, sessionIds: [] },
+        {
+          agent: repos.agent,
+          integration: repos.integration,
+          bot: repos.bot,
+          org: repos.org,
+          users: repos.user,
+          platforms,
+          ...(logtoIdentity ? { identity: logtoIdentity } : {}),
+          sessionsVisible: async () => []
+        },
+        agent.orgId
+      )
+      return access.asker === 'linked' ? access.consoleUserId : undefined
+    },
     log: { warn: (o, m) => http.log.warn(o, m) }
   })
 
