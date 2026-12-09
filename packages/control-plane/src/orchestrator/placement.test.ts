@@ -1267,6 +1267,18 @@ describe('cronToUpsert asker (assistant-mode.md §5.5)', () => {
     expect(cronToUpsert(cron({}))).not.toHaveProperty('ownerSlackUserId')
   })
 
+  it('reads as its Slack person, not its linked creator, until a console user edits it (Qai fork)', () => {
+    const creator = { userId: 'user-creator', displayName: null, email: 'c@example.test' }
+    const editor = { userId: 'user-editor', displayName: null, email: 'e@example.test' }
+    const saved = cronToUpsert(cron({ ownerSlackUserId: 'U123', createdBy: creator, createdByUserId: 'user-creator' }))
+    expect(saved).not.toHaveProperty('askerUserId')
+    expect(saved).not.toHaveProperty('ownerEmail')
+    expect(
+      cronToUpsert(cron({ ownerSlackUserId: 'U123', createdByUserId: 'user-creator', lastModifiedBy: editor }))
+        ?.askerUserId
+    ).toBe('user-editor')
+  })
+
   it('carries the display name the anchor shows in place of the prompt, and none for an unnamed row', () => {
     expect(cronToUpsert(cron({ name: 'weekly-deploy-report' }))?.name).toBe('weekly-deploy-report')
     expect(cronToUpsert(cron({}))).not.toHaveProperty('name')

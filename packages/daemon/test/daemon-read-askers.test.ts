@@ -235,6 +235,18 @@ describe('a Slack turn, the sub-sessions it opens, checks, tasks and schedules',
       })
       d.cpCrons.upsert(upsert)
       expect(await d.readAskersFor(cronCtx)).toEqual(NOBODY)
+      // Qai fork: one an agent saved for a Slack person reads as that member of the agent's one Slack bot, unless a console user edited it.
+      d.activeGateEntries.get(cronKey).agentId = AGENT
+      d.cpCrons.upsert({ ...upsert, ownerSlackUserId: 'U0PAVLOS' })
+      expect(await d.readAskersFor(cronCtx)).toEqual({
+        people: [{ kind: 'member', platform: 'slack', integrationId: INT, userId: 'U0PAVLOS' }],
+        nobody: false
+      })
+      d.cpCrons.upsert({ ...upsert, ownerSlackUserId: 'U0PAVLOS', askerUserId: 'user-editor' })
+      expect(await d.readAskersFor(cronCtx)).toEqual({
+        people: [{ kind: 'console', userId: 'user-editor' }],
+        nobody: false
+      })
       // The stand-in live entries are not turns, so shutdown must not try to cancel them.
       for (const thread of ['subsession:check-r1', 'subsession:task-r1', 'cron-thread']) {
         d.activeGateEntries.delete(sessionKey('slack', DM, thread, AGENT, scope))

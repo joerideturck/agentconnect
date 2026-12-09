@@ -149,6 +149,9 @@ function assignmentToRoute(a: AssignmentRecord): RouteAssign {
  *  null for an orphaned row (agent deleted → SetNull): inert, never pushed. */
 export function cronToUpsert(c: CronRecord): CronUpsert | null {
   if (!c.agentId) return null
+  // Qai fork only: one an agent saved for a Slack person reads as that Slack person (the daemon maps them) unless a
+  // console user set it, and keeps their Slack sign-in, even when that person is also linked as its creator.
+  const asker = c.readsAsNoPerson ? null : (c.lastModifiedBy?.userId ?? (c.ownerSlackUserId ? null : c.createdByUserId))
   return {
     orgId: c.orgId,
     cronId: c.id,
@@ -169,10 +172,10 @@ export function cronToUpsert(c: CronRecord): CronUpsert | null {
     enabled: c.enabled,
     ...(c.until ? { until: c.until.toISOString() } : {}),
     // Its runs read as the person who last set what it does, else its creator; as no one after an agent's person-less save (assistant-mode.md §5.5).
-    ...(!c.readsAsNoPerson && (c.lastModifiedBy?.userId ?? c.createdByUserId)
-      ? { askerUserId: c.lastModifiedBy?.userId ?? c.createdByUserId! }
+    ...(asker ? { askerUserId: asker } : {}),
+    ...(c.createdBy?.email && !isSyntheticEmail(c.createdBy.email) && !c.ownerSlackUserId
+      ? { ownerEmail: c.createdBy.email }
       : {}),
-    ...(c.createdBy?.email && !isSyntheticEmail(c.createdBy.email) ? { ownerEmail: c.createdBy.email } : {}),
     // Qai fork only: an agent-saved cron runs on the sign-in of the Slack person it was saved for.
     ...(c.ownerSlackUserId ? { ownerSlackUserId: c.ownerSlackUserId } : {})
   }
