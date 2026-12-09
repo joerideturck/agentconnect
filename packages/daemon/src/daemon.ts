@@ -1903,7 +1903,9 @@ export class Daemon {
   // This daemon's workspace execution plane. Owned per instance, so two daemons in one process
   // (the test suite, and a k8s daemon beside a local one) cannot inherit each other's git runner,
   // path clearer or sandbox mode — which is what a module-level plane silently did.
-  readonly workspaces = new WorkspaceManager()
+  readonly workspaces = Object.assign(new WorkspaceManager(), {
+    keepsUnsavedWork: () => this.cfg.sessions.keepUnsavedWork !== false
+  })
   // The evaluation-harness seam (collaboration-arena §4–§7); every product path reaches it through this field.
   private readonly evalHooks: DaemonEvaluationHooks
   private get evaluationProfile(): EvaluationCapabilityProfile {

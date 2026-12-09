@@ -288,7 +288,9 @@ export const ConfigSchema = z.object({
         .custom<SessionRetentionSetting>((v) => typeof v === 'string' && SESSION_RETENTION_RE.test(v), {
           message: "expected 'never' or '<days>d' (e.g. '7d')"
         })
-        .default('7d')
+        .default('7d'),
+      // false: a session past (absent means true) `workspaceRetention` loses its directory even with uncommitted or unpushed work in it.
+      keepUnsavedWork: z.boolean().optional()
     })
     .default({ retention: '90d', workspaceRetention: '7d' }),
   // The Azure CLI extension directory a proxied session loads `azure-devops` from (azure-devops-integration.md §6.4); absent ⇒ the daemon user's ~/.azure/cliextensions.

@@ -1432,6 +1432,24 @@ describe('a session directory no row names (#2283)', () => {
     expect(existsSync(cwd)).toBe(true)
   })
 
+  it('removes one with uncommitted work and a commit no remote has when unsaved work is not kept', async () => {
+    const agent = agentFixture()
+    serveAll(agent)
+    const cwd = await workspaces.prepareSessionWorkspace(agent, confined())
+    const leaf = basename(leafOf(agent))
+    refuseThePlane()
+    writeFileSync(join(cwd, 'wip.md'), 'unsaved\n')
+    git(cwd, ['commit', '-q', '--allow-empty', '-m', 'only here'])
+    writeFileSync(join(leafOf(agent), 'notes.md'), 'beside the clone\n')
+    workspaces.keepsUnsavedWork = () => false
+    try {
+      expect(await workspaces.removeOrphanSessionDir(agent, leaf)).toEqual({ outcome: 'removed' })
+      expect(existsSync(leafOf(agent))).toBe(false)
+    } finally {
+      workspaces.keepsUnsavedWork = () => true
+    }
+  })
+
   it.skipIf(process.platform === 'win32')(
     'keeps a clone a VM wrote without running this host’s Git in it',
     async () => {

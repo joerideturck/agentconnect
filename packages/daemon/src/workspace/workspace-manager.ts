@@ -334,6 +334,8 @@ function hostGitRunner(cwd?: string, abort?: AbortSignal): GitRunner {
 
 // Instance state, not module state: a process can hold more than one daemon (the test suite routinely does), and a k8s daemon and a local one place every scope differently.
 export class WorkspaceManager {
+  /** Whether uncommitted or unpushed work keeps a session's directory; false removes it with the rest once judged. */
+  keepsUnsavedWork: () => boolean = () => true
   // Single-flight clone lock. Two concurrent sessions (especially multiple agents sharing one repo
   // checkout) must not race into the same dir — the second awaits the first's in-flight clone.
   readonly cloneInFlight = new Map<string, Promise<void>>()
@@ -2131,10 +2133,16 @@ export class WorkspaceManager {
       const id = this.sessionWorktreeId(sessionKey)
       for (const owner of await fs.readdir(canonical)) {
         // A file, a link or a clone at another depth is the session's own work, which only a human removes.
-        if ((await fs.stat(join(canonical, owner))) !== 'dir') return { outcome: 'retained', reason: 'dirty' }
+        if ((await fs.stat(join(canonical, owner))) !== 'dir') {
+          if (this.keepsUnsavedWork()) return { outcome: 'retained', reason: 'dirty' }
+          continue
+        }
         for (const name of await fs.readdir(join(canonical, owner))) {
           const clone = join(canonical, owner, name)
-          if ((await fs.stat(clone)) !== 'dir') return { outcome: 'retained', reason: 'dirty' }
+          if ((await fs.stat(clone)) !== 'dir') {
+            if (this.keepsUnsavedWork()) return { outcome: 'retained', reason: 'dirty' }
+            continue
+          }
           const kept = await this.judgeSessionClone(agent, clone, id, fs)
           if (kept) return kept
         }
@@ -2197,6 +2205,7 @@ export class WorkspaceManager {
     hostSide = false,
     hostGit = true
   ): Promise<SessionWorktreeRemoval | undefined> {
+    if (!this.keepsUnsavedWork()) return undefined
     if ((await fs.stat(join(clone, '.git'))) === 'missing') {
       // No `.git` to interrogate: reclaim only a provably empty leftover, in one operation.
       return (await fs.rmdir(clone)) ? undefined : { outcome: 'retained', reason: 'dirty' }
