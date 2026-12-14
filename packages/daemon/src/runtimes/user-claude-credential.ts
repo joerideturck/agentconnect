@@ -127,7 +127,7 @@ export function userClaudeFallbackNotice(opts: {
   if (!opts.sessionKey.startsWith('slack:')) return undefined
   const text =
     reason === 'expired'
-      ? `Your saved Claude token has expired, so the conversation you just started with Qai uses Qargo's shared Claude account. Go to ${CLAUDE_ACCOUNT_URL} and follow the steps to connect your Claude account again.`
-      : `The conversation you just started with Qai uses Qargo's shared Claude account. To have Qai use your own Claude usage instead, go to ${CLAUDE_ACCOUNT_URL} and follow the steps. Qai itself works exactly the same.`
+      ? `Your saved Claude token has expired, so the conversation you just started with Qai uses Qargo's shared Claude account. You need to connect your Claude account again to keep using Qai: go to ${CLAUDE_ACCOUNT_URL} and follow the steps.`
+      : `The conversation you just started with Qai uses Qargo's shared Claude account. You need to connect your own Claude account to keep using Qai: go to ${CLAUDE_ACCOUNT_URL} and follow the steps. It takes a few minutes, and Qai itself works exactly the same.`
   return { user: starter.id, text }
 }
