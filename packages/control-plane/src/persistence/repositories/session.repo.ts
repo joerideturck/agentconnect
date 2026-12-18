@@ -670,19 +670,20 @@ export class PgSessionRepo implements SessionRepo {
             }
     if (ev.externalCandidate) {
       const candidate = ev.externalCandidate
-      await tx.sessionExternalAccessPolicy.upsert({
-        where: { orgId_provider: { orgId, provider: candidate.provider } },
-        create: { orgId, provider: candidate.provider },
-        update: {}
-      })
+      await tx.$executeRaw(Prisma.sql`
+        INSERT INTO "session_external_access_policy" ("orgId", "provider", "updatedAt")
+        VALUES (${orgId}, ${candidate.provider}, CURRENT_TIMESTAMP)
+        ON CONFLICT ("orgId", "provider") DO NOTHING
+      `)
       // Serialize candidate creation with owner enable/disable. If ingest wins,
       // the transition's bulk UPDATE sees this row; if the transition wins,
       // classification observes its committed revision and state. Without the
       // lock a settled `org` row could land below an enable read fence forever.
+      // A share lock: it still waits on the transition's `FOR UPDATE`, but concurrent ingests no longer queue behind each other.
       const policies = await tx.$queryRaw<SessionExternalAccessPolicy[]>(Prisma.sql`
         SELECT * FROM "session_external_access_policy"
         WHERE "orgId" = ${orgId} AND "provider" = ${candidate.provider}
-        FOR UPDATE
+        FOR SHARE
       `)
       const policy = policies[0]!
       let scopeId: string | null = null
