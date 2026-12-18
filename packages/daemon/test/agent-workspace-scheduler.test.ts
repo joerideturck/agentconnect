@@ -169,4 +169,23 @@ describe('AgentWorkspaceScheduler', () => {
       vi.useRealTimers()
     }
   })
+  it('runs exclusive work past a stalled preparation', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const log: string[] = []
+      const scheduler = new AgentWorkspaceScheduler(2, 1_000)
+      const [stuck, whole] = ['stuck', 'whole'].map((n) => gate(log, n))
+      void scheduler.shared('agent', 's', stuck!.run).catch(() => {})
+      const wholeRun = scheduler.exclusive('agent', whole!.run)
+      await settle()
+      expect(log).toEqual(['start stuck'])
+      vi.advanceTimersByTime(1_000)
+      await settle()
+      expect(log).toEqual(['start stuck', 'start whole'])
+      whole!.finish()
+      await expect(wholeRun).resolves.toBe('whole')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

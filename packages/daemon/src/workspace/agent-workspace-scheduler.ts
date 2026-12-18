@@ -109,7 +109,8 @@ export class AgentWorkspaceScheduler {
     let index = 0
     while (index < lane.queue.length && !lane.runningExclusive) {
       const next = lane.queue[index]!
-      if (next.kind === 'exclusive' && lane.runningSessions.size > 0) break
+      // A stalled preparation no longer holds the agent's exclusive work either: past its limit it is presumed lost, and waiting on it would stop every cold gate behind it.
+      if (next.kind === 'exclusive' && lane.runningSessions.size - lane.stalledSessions.size > 0) break
       if (next.kind === 'shared' && lane.runningSessions.size - lane.stalledSessions.size >= this.sharedLimit) break
       // A session's retry waits for its own stale preparation, which an aborted caller leaves running in the same directory; the sessions behind it go ahead.
       if (next.sessionKey !== undefined && lane.runningSessions.has(next.sessionKey)) {
