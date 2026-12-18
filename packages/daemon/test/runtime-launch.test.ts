@@ -123,8 +123,20 @@ describe('prepareRuntimeLaunch', () => {
     const keyed = prepareRuntimeLaunch({ ...base, inheritRuntimeCredentials: false })
     expect(keyed.runtimeHome).toBe(inherited.runtimeHome)
     expect(existsSync(link)).toBe(false)
+    // A first launch on its own credential seeds nothing from the host, and still gets the state directory Codex requires.
+    const other = fixture()
+    const fresh = prepareRuntimeLaunch({
+      ...base,
+      scopeDir: other.scopeDir,
+      cwd: other.cwd,
+      daemonRoot: dirname(other.scopeDir),
+      inheritRuntimeCredentials: false
+    })
+    expect(statSync(fresh.env.CODEX_HOME!).isDirectory()).toBe(true)
+    expect(existsSync(join(fresh.env.CODEX_HOME!, 'auth.json'))).toBe(false)
     expect(readFileSync(login, 'utf8')).toBe('{"auth_mode":"chatgpt"}')
     rmSync(dirname(scopeDir), { recursive: true, force: true })
+    rmSync(dirname(other.scopeDir), { recursive: true, force: true })
   })
 
   // The grant only exists in the child's argv otherwise; a spawn log line reads it from here.

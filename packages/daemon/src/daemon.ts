@@ -8939,6 +8939,8 @@ export class Daemon {
     this.legacyMicrosandboxSessions.clear()
     if (!this.microsandbox) return
     const environments = new Set(await this.microsandbox.environmentIds())
+    // No VM to resume into: nothing is legacy, and every session row need not be read.
+    if (environments.size === 0) return
     for (const session of await this.store.listSessions()) {
       const key = sessionHostKey(session.agentId, session.key)
       if (

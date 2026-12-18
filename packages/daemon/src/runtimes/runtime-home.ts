@@ -359,7 +359,21 @@ export function prepareRuntimeHome(
       extractOmpCredentials(join(location.source, 'agent.db'), join(destination, 'agent.db'))
     }
   }
+  // Seeding creates a runtime's state directory only from the host's, which a launch with its own credential skips; Codex
+  // then refuses to start ("CODEX_HOME ... does not exist"). Only a directory directly in HOME: one below it, or a file, is
+  // the runtime's to create.
+  for (const [name, path] of Object.entries(RUNTIME_PRIVATE_ENV[runtimeId]?.(home, hostEnv) ?? {}))
+    if (!/_(PATH|FILE)$/.test(name) && dirname(path) === home && !lexists(path)) ensurePrivateDir(path)
   return home
+}
+
+function lexists(path: string): boolean {
+  try {
+    lstatSync(path)
+    return true
+  } catch {
+    return false
+  }
 }
 
 const AMBIENT_STATE_ENV = new Set([
