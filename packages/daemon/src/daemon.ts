@@ -3059,6 +3059,8 @@ export class Daemon {
   // (host startup / session materialization). Keyed by logical session key and guarded
   // by the exact active-dispatch promise so an old timer cannot stop a newer turn.
   private coldCancelTimers = new Map<string, { timer: TimerHandle; active: Promise<void> }>()
+  // Each active dispatch's release, so a cold backstop that stopped its host can end a turn whose startup never unwinds.
+  private activeDispatchReleases = new Map<Promise<void>, () => void>()
   // Durable hook/report outbox drain. A READY socket may survive a temporary
   // CP/DB failure, so retries cannot depend only on reconnect callbacks.
   private hookReportRetryTimer?: TimerHandle
@@ -24399,9 +24401,10 @@ export class Daemon {
     this.activeDispatchesByAgent.set(agentId, active)
     this.activeDispatchDoneByKey.set(key, done)
     let released = false
-    return () => {
+    const release = (): void => {
       if (released) return
       released = true
+      this.activeDispatchReleases.delete(done)
       active.delete(done)
       if (active.size === 0) this.activeDispatchesByAgent.delete(agentId)
       this.quiescence.notify()
@@ -24409,6 +24412,8 @@ export class Daemon {
       if (this.activeDispatchDoneByKey.get(key) === done) this.activeDispatchDoneByKey.delete(key)
       resolveDone()
     }
+    this.activeDispatchReleases.set(done, release)
+    return release
   }
 
   private async admitActiveDispatch(agentId: string, key: string): Promise<() => void> {
@@ -28373,6 +28378,8 @@ export class Daemon {
       this.addSafetyDrainWait(agentId, stopped)
       void stopped.then(() => {
         entry.initAbort.abort(new Error(reason))
+        // Its host is gone: a startup still stuck on something the abort cannot reach no longer holds the agent's drain.
+        this.activeDispatchReleases.get(active)?.()
       })
     }, ms)
     this.coldCancelTimers.set(key, { timer, active })
