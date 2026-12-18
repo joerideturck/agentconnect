@@ -21,6 +21,7 @@ import { composeRuntimeLaunch, runtimeSandboxReadRoots } from '../src/launch/com
 import { agentHostKey, hostKeyDirName, sessionHostKey } from '../src/acp/host-key.js'
 import { sandboxTempDirFor, SANDBOX_TEMP_DIR_ENV } from '../src/acp/sandbox-temp.js'
 import { CODEX_ACP_PERMISSION_PROFILE_CONFIG_ENV } from '../src/acp/codex-permission-profiles.js'
+import { DROP_SIGN_IN_LINKS_ENV } from '../src/shim/sign-in-links.js'
 import { runtimeMemoryCapabilities } from '../src/memory/runtime/capabilities.js'
 import { MemoryProviderUnavailableError } from '../src/memory/provider.js'
 import { normalizeSandboxMounts } from '../src/runtimes/read-roots.js'
@@ -95,6 +96,34 @@ describe('prepareRuntimeLaunch', () => {
     expect(readFileSync(login, 'utf8')).toBe('example-local-login')
     expect(lstatSync(login).isSymbolicLink()).toBe(false)
     expect(existsSync(join(launch.runtimeHome!, '.claude', '.credentials.json'))).toBe(false)
+    rmSync(dirname(scopeDir), { recursive: true, force: true })
+  })
+
+  it("drops the link an earlier launch made to this machine's sign-in once the launch carries its own credential", () => {
+    const { scopeDir, cwd, hostHome } = fixture()
+    mkdirSync(join(hostHome, '.codex'))
+    const login = join(hostHome, '.codex', 'auth.json')
+    writeFileSync(login, '{"auth_mode":"chatgpt"}')
+    const base = {
+      runtimeId: 'codex-acp',
+      runtime: { command: 'npx', args: ['codex-acp'], env: [] },
+      scopeDir,
+      cwd,
+      hostKey: sessionHostKey('agent-a', 'slack:T1:C1:1700000000.000100'),
+      daemonRoot: dirname(scopeDir),
+      runInSandbox: true,
+      sandboxMechanism: 'bwrap' as const,
+      credentialPlatform: 'linux' as const,
+      hostEnv: { HOME: hostHome, PATH: '/usr/bin' }
+    }
+    const inherited = prepareRuntimeLaunch(base)
+    const link = join(inherited.runtimeHome!, '.codex', 'auth.json')
+    expect(lstatSync(link).isSymbolicLink()).toBe(true)
+    // Codex prefers a stored login over the key its launch carries, so the link must not survive the switch.
+    const keyed = prepareRuntimeLaunch({ ...base, inheritRuntimeCredentials: false })
+    expect(keyed.runtimeHome).toBe(inherited.runtimeHome)
+    expect(existsSync(link)).toBe(false)
+    expect(readFileSync(login, 'utf8')).toBe('{"auth_mode":"chatgpt"}')
     rmSync(dirname(scopeDir), { recursive: true, force: true })
   })
 
@@ -1340,6 +1369,31 @@ describe('prepareRuntimeLaunch', () => {
     expect(agentFilesystem(launch.env)).toContain(`"${PLACED_HOME}/.codex/tmp/arg0" = "write"`)
     expect(launch.env[CODEX_ACP_PERMISSION_PROFILE_CONFIG_ENV]).not.toContain(realpathSync(cwd))
     expect(launch.gitMetadataWriteRoots).toEqual([])
+    // It runs on the executor's own sign-in, so it names none of that sign-in's links to drop.
+    expect(launch.env[DROP_SIGN_IN_LINKS_ENV]).toBeUndefined()
+  })
+
+  it("names the executor's sign-in links for its shim to drop when a placed launch carries its own credential", () => {
+    const { scopeDir, cwd, hostHome } = fixture()
+    const placed = (runtimeId: string, args: string[]) =>
+      prepareRuntimeLaunch({
+        runtimeId,
+        runtime: { command: 'npx', args, env: [] },
+        scopeDir,
+        cwd,
+        hostKey: PLACED,
+        runInSandbox: false,
+        inheritRuntimeCredentials: false,
+        credentialPlatform: 'linux',
+        hostEnv: { HOME: hostHome, PATH: '/usr/bin' },
+        executor: { home: PLACED_HOME }
+      })
+    expect(JSON.parse(placed('codex-acp', ['codex-acp']).env[DROP_SIGN_IN_LINKS_ENV]!)).toEqual(['.codex/auth.json'])
+    expect(JSON.parse(placed('claude-acp', ['claude-agent-acp']).env[DROP_SIGN_IN_LINKS_ENV]!)).toEqual([
+      '.claude/.credentials.json'
+    ])
+    // A runtime with no shared sign-in names nothing.
+    expect(placed('gemini', ['gemini']).env[DROP_SIGN_IN_LINKS_ENV]).toBeUndefined()
   })
 
   it("applies the .codex split a placed Codex session's executor reported, in every profile", () => {

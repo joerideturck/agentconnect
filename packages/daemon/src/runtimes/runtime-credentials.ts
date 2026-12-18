@@ -482,6 +482,21 @@ function prepareKimiCredentials(env: NodeJS.ProcessEnv): SharedRuntimeCredential
   }
 }
 
+/**
+ * The HOME-relative paths where a private HOME links this machine's shared sign-in (the `preparePrivateHome` links),
+ * for a launch that must not see it: one that carries its own credential. Pure, so a holder can name them for a HOME
+ * on another machine.
+ */
+export function sharedSignInLinks(runtimeId: string, runtime?: RuntimeDef): string[] {
+  if (runtimeId === 'kimi') return [join('.kimi-code', 'credentials')]
+  const profile = sharedCredentialProfile(runtimeId, runtime)
+  if (profile === 'claude') return [join('.claude', '.credentials.json')]
+  if (profile === 'codex') return [join('.codex', 'auth.json')]
+  if (profile === 'qoder') return [join('.qoder', '.auth')]
+  if (profile === 'qoder-cn') return [join('.qoder-cn', '.auth')]
+  return []
+}
+
 export function prepareSharedRuntimeCredentials(opts: {
   runtimeId: string
   runtime?: RuntimeDef
