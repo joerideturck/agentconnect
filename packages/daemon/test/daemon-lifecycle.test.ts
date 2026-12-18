@@ -4245,6 +4245,46 @@ describe('Daemon session retention GC (#485)', () => {
     await daemon.stop()
   })
 
+  it('runs one checkout preparation for the cold gates queued behind busy work, and a fresh one for a gate that asks after it started', async () => {
+    const daemon = new Daemon({
+      slackAppFactory: fakeSlackAppFactory(),
+      root: scaffold({}, { retention: '7d' }),
+      hostFactory: () => quietHost() as any,
+      clock: new FakeClock()
+    })
+    await daemon.start()
+    const agent = (daemon as any).agents.get('bot-a')
+    let runs = 0
+    const finishers: Array<() => void> = []
+    vi.spyOn(daemon as any, 'runAgentWorkspacePreparation').mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          runs++
+          const cwd = `/cwd-${runs}`
+          finishers.push(() => resolve(cwd))
+        })
+    )
+    let releaseBusy!: () => void
+    const busy = (daemon as any).workspacePreparations.exclusive(
+      'bot-a',
+      () => new Promise<void>((r) => (releaseBusy = r))
+    )
+    await vi.waitFor(() => expect(releaseBusy).toBeDefined())
+
+    const gates = [1, 2, 3].map(() => (daemon as any).prepareAgentWorkspace(agent) as Promise<string>)
+    releaseBusy()
+    await busy
+    await vi.waitFor(() => expect(runs).toBe(1))
+    const late = (daemon as any).prepareAgentWorkspace(agent) as Promise<string>
+    finishers[0]!()
+    await expect(Promise.all(gates)).resolves.toEqual(['/cwd-1', '/cwd-1', '/cwd-1'])
+    await vi.waitFor(() => expect(runs).toBe(2))
+    finishers[1]!()
+    await expect(late).resolves.toBe('/cwd-2')
+
+    await daemon.stop()
+  })
+
   it("removes a session-isolated workspace as that session's own work, without fencing the agent's host starts", async () => {
     const daemon = new Daemon({
       slackAppFactory: fakeSlackAppFactory(),
