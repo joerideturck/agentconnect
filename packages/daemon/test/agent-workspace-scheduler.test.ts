@@ -119,15 +119,17 @@ describe('AgentWorkspaceScheduler', () => {
     const stale = gate(log, 'stale')
     const retry = gate(log, 'retry')
     const other = gate(log, 'other')
-    const runs = [scheduler.shared('agent', 'x', stale.run), scheduler.shared('agent', 'x', retry.run)]
+    const runs = [
+      scheduler.shared('agent', 'x', stale.run),
+      scheduler.shared('agent', 'x', retry.run),
+      scheduler.shared('agent', 'y', other.run)
+    ]
     await settle()
-    expect(log).toEqual(['start stale'])
+    // A stale preparation that never settles holds its own retry, never the sessions queued behind it.
+    expect(log).toEqual(['start stale', 'start other'])
     stale.finish()
     await settle()
-    expect(log).toEqual(['start stale', 'start retry'])
-    runs.push(scheduler.shared('agent', 'y', other.run))
-    await settle()
-    expect(log).toEqual(['start stale', 'start retry', 'start other'])
+    expect(log).toEqual(['start stale', 'start other', 'start retry'])
     retry.finish()
     other.finish()
     await Promise.all(runs)

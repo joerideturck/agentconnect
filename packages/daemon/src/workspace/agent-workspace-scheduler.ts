@@ -87,13 +87,17 @@ export class AgentWorkspaceScheduler {
   }
 
   private pump(agentId: string, lane: AgentLane): void {
-    while (lane.queue.length > 0 && !lane.runningExclusive) {
-      const next = lane.queue[0]!
+    let index = 0
+    while (index < lane.queue.length && !lane.runningExclusive) {
+      const next = lane.queue[index]!
       if (next.kind === 'exclusive' && lane.runningSessions.size > 0) break
       if (next.kind === 'shared' && lane.runningSessions.size >= this.sharedLimit) break
-      // A session's retry waits for its own stale preparation, which an aborted caller leaves running in the same directory.
-      if (next.sessionKey !== undefined && lane.runningSessions.has(next.sessionKey)) break
-      lane.queue.shift()
+      // A session's retry waits for its own stale preparation, which an aborted caller leaves running in the same directory; the sessions behind it go ahead.
+      if (next.sessionKey !== undefined && lane.runningSessions.has(next.sessionKey)) {
+        index++
+        continue
+      }
+      lane.queue.splice(index, 1)
       next.start()
     }
     if (lane.queue.length === 0 && !lane.runningExclusive && lane.runningSessions.size === 0) {
