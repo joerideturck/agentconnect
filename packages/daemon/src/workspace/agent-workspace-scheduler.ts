@@ -14,6 +14,8 @@ interface Waiter {
 interface AgentLane {
   queue: Waiter[]
   runningSessions: Set<string>
+  /** Running sessions past the stall limit: they still hold their own session, but no longer a shared slot. */
+  stalledSessions: Set<string>
   runningExclusive: boolean
   /** Settles when the lane has no queued or running work left. */
   idle?: { promise: Promise<void>; resolve: () => void }
@@ -22,7 +24,10 @@ interface AgentLane {
 export class AgentWorkspaceScheduler {
   private readonly lanes = new Map<string, AgentLane>()
 
-  constructor(private readonly sharedLimit: number) {}
+  constructor(
+    private readonly sharedLimit: number,
+    private readonly stallMs = Number.POSITIVE_INFINITY
+  ) {}
 
   exclusive<T>(agentId: string, operation: () => Promise<T>): Promise<T> {
     return this.admit(agentId, 'exclusive', undefined, operation)
@@ -60,7 +65,7 @@ export class AgentWorkspaceScheduler {
   ): Promise<T> {
     let lane = this.lanes.get(agentId)
     if (!lane) {
-      lane = { queue: [], runningSessions: new Set(), runningExclusive: false }
+      lane = { queue: [], runningSessions: new Set(), stalledSessions: new Set(), runningExclusive: false }
       this.lanes.set(agentId, lane)
     }
     const admitted = lane
@@ -75,9 +80,23 @@ export class AgentWorkspaceScheduler {
           else admitted.runningSessions.add(sessionKey)
           // Started on the next microtask, as a chained tail would: callers register what they report before the work begins.
           const run = Promise.resolve().then(() => inSubmitterContext(operation))
+          // A session preparation that never settles would hold its shared slot for good: past the limit it gives the slot back and fails its caller.
+          const stall =
+            sessionKey !== undefined && Number.isFinite(this.stallMs)
+              ? setTimeout(() => {
+                  admitted.stalledSessions.add(sessionKey)
+                  reject(new WorkspacePreparationStalledError(sessionKey, this.stallMs))
+                  this.pump(agentId, admitted)
+                }, this.stallMs)
+              : undefined
+          stall?.unref?.()
           run.then(resolve, reject).finally(() => {
+            clearTimeout(stall)
             if (sessionKey === undefined) admitted.runningExclusive = false
-            else admitted.runningSessions.delete(sessionKey)
+            else {
+              admitted.runningSessions.delete(sessionKey)
+              admitted.stalledSessions.delete(sessionKey)
+            }
             this.pump(agentId, admitted)
           })
         }
@@ -91,7 +110,7 @@ export class AgentWorkspaceScheduler {
     while (index < lane.queue.length && !lane.runningExclusive) {
       const next = lane.queue[index]!
       if (next.kind === 'exclusive' && lane.runningSessions.size > 0) break
-      if (next.kind === 'shared' && lane.runningSessions.size >= this.sharedLimit) break
+      if (next.kind === 'shared' && lane.runningSessions.size - lane.stalledSessions.size >= this.sharedLimit) break
       // A session's retry waits for its own stale preparation, which an aborted caller leaves running in the same directory; the sessions behind it go ahead.
       if (next.sessionKey !== undefined && lane.runningSessions.has(next.sessionKey)) {
         index++
@@ -104,6 +123,13 @@ export class AgentWorkspaceScheduler {
       if (this.lanes.get(agentId) === lane) this.lanes.delete(agentId)
       lane.idle?.resolve()
     }
+  }
+}
+
+export class WorkspacePreparationStalledError extends Error {
+  constructor(sessionKey: string, stallMs: number) {
+    super(`workspace preparation for ${sessionKey} did not finish within ${Math.round(stallMs / 1000)}s`)
+    this.name = 'WorkspacePreparationStalledError'
   }
 }
 
