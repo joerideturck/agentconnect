@@ -21219,7 +21219,7 @@ export class Daemon {
       turnFinal: this.codeHostTurnFinalHost(),
       paused: (agentId) => this.paused(agentId),
       draining: (agentId) => this.draining || this.drainingAgents.has(agentId),
-      safetyDraining: (agentId) => this.safetyDrainingAgents.has(agentId),
+      safetyDraining: (agentId, key) => this.safetyDrainBlocks(agentId, key),
       safetyDrainAllows: (agentId, key, reviewLane) => this.safetyDrainAllows(agentId, key, reviewLane),
       persistInbox: async (entry, key, options) => await this.persistInbox(entry, key, options),
       persistHookState: (entry, posterPublishState, required) =>
