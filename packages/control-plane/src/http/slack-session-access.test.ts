@@ -63,6 +63,7 @@ function service(
     clock?: FakeClock
     recheckMs?: number
     publicTtlMs?: number
+    identity?: { slackIdentityFor(sub: string): Promise<{ teamId: string; userId: string } | null> }
   } = {}
 ) {
   const bots = fleet.bots ?? [bot()]
@@ -77,6 +78,7 @@ function service(
     fetchImpl,
     ...(fleet.recheckMs !== undefined ? { recheckMs: fleet.recheckMs } : {}),
     ...(fleet.publicTtlMs !== undefined ? { publicTtlMs: fleet.publicTtlMs } : {}),
+    ...(fleet.identity ? { identity: fleet.identity as never } : {}),
     ...(log ? { log } : {})
   })
 }
@@ -1409,5 +1411,105 @@ describe('SlackSessionAccessService', () => {
       })
       expect(fetchImpl).not.toHaveBeenCalled()
     })
+  })
+
+  describe('a member found by email', () => {
+    const EMAIL = 'ann@example.com'
+    const linked = { slackIdentityFor: vi.fn(async () => null as { teamId: string; userId: string } | null) }
+    const slackUser = (over: object = {}) => ({
+      id: 'U_ANN',
+      team_id: 'T_INSTALL',
+      deleted: false,
+      is_bot: false,
+      ...over
+    })
+    const lookup = (body: unknown, status = 200) =>
+      vi.fn(async (_url: string, _init?: RequestInit) => json(body, status))
+    const identitiesOf = async (
+      resolver: SlackSessionAccessService,
+      request: { oidcSubject?: string; actingAsEmail?: string }
+    ) => {
+      const identitySet = new Set(['user:user-ann'])
+      await resolver.addViewerIdentities({
+        request: { log: {} as never, ...request },
+        orgId: OrgId('org-1'),
+        userId: 'user-ann',
+        identitySet
+      })
+      return [...identitySet].filter((key) => key.startsWith('slack:'))
+    }
+
+    it('stands in for a missing link on a request acting as them', async () => {
+      const fetchImpl = lookup({ ok: true, user: slackUser() })
+      const resolver = service(fetchImpl, undefined, { identity: linked })
+      await expect(identitiesOf(resolver, { oidcSubject: 'sub-ann', actingAsEmail: EMAIL })).resolves.toEqual([
+        'slack:T_INSTALL:U_ANN'
+      ])
+      expect(fetchImpl.mock.calls[0]![0]).toContain('users.lookupByEmail?email=ann%40example.com')
+      expect(tokenOf(fetchImpl.mock.calls[0]![1])).toBe('Bearer xoxb-test')
+    })
+
+    it('works for a member who has never signed in', async () => {
+      const resolver = service(lookup({ ok: true, user: slackUser() }), undefined, { identity: linked })
+      await expect(identitiesOf(resolver, { actingAsEmail: EMAIL })).resolves.toEqual(['slack:T_INSTALL:U_ANN'])
+    })
+
+    it('never runs for an ordinary sign-in', async () => {
+      const fetchImpl = lookup({ ok: true, user: slackUser() })
+      const resolver = service(fetchImpl, undefined, { identity: linked })
+      await expect(identitiesOf(resolver, { oidcSubject: 'sub-ann' })).resolves.toEqual([])
+      expect(fetchImpl).not.toHaveBeenCalled()
+    })
+
+    it('leaves a linked account as the answer', async () => {
+      const fetchImpl = lookup({ ok: true, user: slackUser() })
+      const identity = { slackIdentityFor: async () => ({ teamId: 'T_INSTALL', userId: 'U_LINKED' }) }
+      const resolver = service(fetchImpl, undefined, { identity })
+      await expect(identitiesOf(resolver, { oidcSubject: 'sub-ann', actingAsEmail: EMAIL })).resolves.toEqual([
+        'slack:T_INSTALL:U_LINKED'
+      ])
+      expect(fetchImpl).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['a member of another workspace', { team_id: 'T_OTHER' }],
+      ['a deactivated user', { deleted: true }],
+      ['a bot', { is_bot: true }]
+    ])('does not accept %s', async (_label, over) => {
+      const resolver = service(lookup({ ok: true, user: slackUser(over) }), undefined, { identity: linked })
+      await expect(identitiesOf(resolver, { actingAsEmail: EMAIL })).resolves.toEqual([])
+    })
+
+    it('asks Slack once per person, and once for an address nobody holds', async () => {
+      for (const body of [
+        { ok: true, user: slackUser() },
+        { ok: false, error: 'users_not_found' }
+      ]) {
+        const warn = vi.fn()
+        const fetchImpl = lookup(body)
+        const resolver = service(fetchImpl, { warn }, { identity: linked })
+        const first = await identitiesOf(resolver, { actingAsEmail: EMAIL })
+        await expect(identitiesOf(resolver, { actingAsEmail: EMAIL })).resolves.toEqual(first)
+        expect(fetchImpl).toHaveBeenCalledTimes(1)
+        expect(warn).not.toHaveBeenCalled()
+      }
+    })
+
+    it.each([
+      ['a missing scope', { ok: false, error: 'missing_scope' }, 200, 'missing_scope'],
+      ['a rate limit', {}, 429, 'http_429']
+    ])(
+      'grants nothing on %s, names the reason without the address, and asks again',
+      async (_l, body, status, reason) => {
+        const warn = vi.fn()
+        const fetchImpl = lookup(body, status)
+        const resolver = service(fetchImpl, { warn }, { identity: linked })
+        await expect(identitiesOf(resolver, { actingAsEmail: EMAIL })).resolves.toEqual([])
+        await identitiesOf(resolver, { actingAsEmail: EMAIL })
+        expect(fetchImpl).toHaveBeenCalledTimes(2)
+        expect(warn).toHaveBeenCalledWith({ provider: 'slack', reason }, 'slack user lookup by email failed')
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(EMAIL)
+      }
+    )
   })
 })

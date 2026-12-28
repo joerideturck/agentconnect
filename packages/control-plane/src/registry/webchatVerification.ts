@@ -9,7 +9,14 @@ import {
   type RcWebchatParticipant,
   type RegisterReq
 } from '@agentconnect.md/protocol'
-import { canContinueSession, canEdit, canView, identitySetOf, type SessionViewable } from '../authorization/policy.js'
+import {
+  canContinueSession,
+  canEdit,
+  canView,
+  identitySetOf,
+  isSlackIdentity,
+  type SessionViewable
+} from '../authorization/policy.js'
 import { chatCallerRole } from '../domain/chat-actions.js'
 import { AgentId, OrgId, SessionId } from '../domain/ids.js'
 import { servesSessionContent } from '../domain/session-content.js'
@@ -83,13 +90,23 @@ export function createWebchatTokenVerifier(deps: WebchatVerificationDeps): (toke
     const claims = await deps.tokens.verify(token)
     if (!claims || claims.protocol === 'ahp') return { ok: false, reason: 'invalid token' }
     // The token proves who minted it, not that they still may: membership is re-read on every dial.
-    const role = (await deps.orgs.roleOf(claims.orgId, claims.userId)) as OrgMemberRole | null
-    if (!role) return ACCESS_REVOKED
-    return resolve(claims, { remoteMcp: true, viewer: { userId: claims.userId, role } })
+    const viewer = await webchatViewer(deps, claims)
+    if (!viewer) return ACCESS_REVOKED
+    return resolve(claims, { remoteMcp: true, viewer })
   }
 }
 
 const ACCESS_REVOKED: RcVerifyResult = { ok: false, reason: 'access revoked' }
+
+/** The member a token names, or the guest: a Slack identity in the user's place, signed only by the session-continuation mint. */
+async function webchatViewer(
+  deps: Pick<WebchatVerificationDeps, 'orgs'>,
+  who: { orgId: string; userId: string }
+): Promise<ViewCtx | null> {
+  if (isSlackIdentity(who.userId)) return { userId: who.userId, role: 'collaborator', guest: true }
+  const role = (await deps.orgs.roleOf(who.orgId, who.userId)) as OrgMemberRole | null
+  return role ? { userId: who.userId, role } : null
+}
 
 /** Who holds an open webchat socket, as its dial verified them. */
 export interface WebchatSocketPrincipal {
@@ -106,9 +123,8 @@ export function createWebchatAccessVerifier(
   }
 ): (who: WebchatSocketPrincipal) => Promise<RcVerifyResult> {
   return async (who) => {
-    const role = (await deps.orgs.roleOf(who.orgId, who.userId)) as OrgMemberRole | null
-    if (!role) return ACCESS_REVOKED
-    const viewer: ViewCtx = { userId: who.userId, role }
+    const viewer = await webchatViewer(deps, who)
+    if (!viewer) return ACCESS_REVOKED
     const primary = await deps.agents.getUnscoped(AgentId(who.agentId))
     if (!primary || primary.orgId !== who.orgId || !canView(primary, viewer)) return ACCESS_REVOKED
     for (const p of await deps.conversations.participants(OrgId(who.orgId), who.conversationId)) {
@@ -145,6 +161,7 @@ export function webchatBinding(
     const conversation = await deps.conversations.target(claims.conversationId)
     if (!conversation) return { ok: false, reason: 'unknown conversation' }
     const targetSessionId = conversation.targetSessionId
+    if (opts.viewer.guest && targetSessionId === null) return ACCESS_REVOKED
     const apiProtocols = (await deps.apiEntries.listForAgent(AgentId(claims.agentId))).map((e) => e.protocol)
     // Who the user is to each participant, as "What people can do in chat" reads it; a continued session is never this conversation's own.
     const owner = targetSessionId === null && conversation.ownerUserId === claims.userId

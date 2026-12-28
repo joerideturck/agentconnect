@@ -260,6 +260,12 @@ declare module 'fastify' {
     /** Set when a service-account key acts as the member in `req.principal` (Acting as a member): the
      *  service account's own user id, for audit lines that must name who really called. */
     actingAsFromUserId?: string
+    /** Set with `actingAsFromUserId`: the member's email, matched against the member list. Session access may find
+     *  their Slack user by it when they linked none. */
+    actingAsEmail?: string
+    /** Set with `actingAsEmail` when no member has that email: `req.principal` is the service account itself, and
+     *  the org scope reduces the request to a guest. */
+    actingAsGuest?: true
     /** The authenticating key's granted scopes. EMPTY = unrestricted (personal key);
      *  non-empty = confined (an OAuth token: `mcp:read`/`mcp:write`) — the org-scope
      *  guard blocks org-resource writes without `mcp:write` (agent-assistant.md §6.3). */
@@ -277,6 +283,8 @@ declare module 'fastify' {
     interactiveOnly?: InteractiveOnly
     /** The route changes only the caller's own state (a push device, mobile-push.md §4.1), so a read-only OAuth scope may call it. */
     ownStateWrite?: boolean
+    /** A key acting for an email no member has may call this route, as a guest judged by their Slack identity; every other route answers 403. */
+    actAsGuest?: boolean
   }
 }
 
@@ -781,13 +789,18 @@ function withApiKeyAuth(
           .send({ error: 'Service Unavailable', statusCode: 503, message: 'temporarily unavailable' })
       }
       // 403, not 404: the caller may not learn from this route whether an address is a member.
-      if (!member) {
+      if (!member && !req.routeOptions.config.actAsGuest) {
         return reply.code(403).send({ error: 'Forbidden', statusCode: 403, message: 'cannot act as that member' })
       }
-      principal = { userId: member.userId, email: actAsEmail }
-      oidcSubject = member.oidcSubject
+      principal = { userId: member?.userId ?? resolved.userId, email: actAsEmail }
+      oidcSubject = member?.oidcSubject
+      if (!member) req.actingAsGuest = true
       req.actingAsFromUserId = resolved.userId
-      req.log.info({ apiKeyId: resolved.apiKeyId, userId: member.userId }, 'humanAuth: key acting as a member')
+      req.actingAsEmail = actAsEmail
+      req.log.info(
+        { apiKeyId: resolved.apiKeyId, ...(member ? { userId: member.userId } : { guest: true }) },
+        'humanAuth: key acting as a member'
+      )
     }
     // Identity only (like the OIDC path); the org the key is bound to is stashed so
     // the org-scope guard can assert the URL org matches — a key acts ONLY in its org.
@@ -864,6 +877,8 @@ export const humanAuthPlugin = fp(
     app.decorateRequest('apiKeyId', undefined)
     app.decorateRequest('apiKeyOrgId', undefined)
     app.decorateRequest('actingAsFromUserId', undefined)
+    app.decorateRequest('actingAsEmail', undefined)
+    app.decorateRequest('actingAsGuest', undefined)
     app.decorateRequest('apiKeyScopes', undefined)
     app.decorateRequest('apiKeyPermission', undefined)
     app.decorateRequest('apiKeyAgentSelection', undefined)

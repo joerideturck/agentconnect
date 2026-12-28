@@ -528,6 +528,19 @@ need no change: they see a member.
   match answers 403 `cannot act as that member` rather than 404, so the route
   does not reveal who is a member. A member who has not signed in yet has no
   subject: the request still runs as them, with no linked identities.
+- **Slack without a link.** A member who linked no Slack account is looked up by
+  the header's email (`users.lookupByEmail`, scope `users:read.email`) in each
+  workspace the organization has a live bot in, and only that workspace's own
+  live member counts. The found identity then passes the same channel checks as
+  a linked one. An ordinary sign-in never does this: it still needs the link.
+- **Without an account.** On a route marked `actAsGuest` (a session's detail, its
+  messages and its webchat token) an email no member has runs as a guest, as a
+  chat person does in Slack. A guest sees and continues only Slack sessions,
+  only once their Slack user is found, and only through that identity: the
+  service account's role, ownership and shares never count, and a guest edits
+  nothing. Their webchat token names the Slack identity as its user, so the
+  daemon and `agent/read-access` know no account behind them; the service
+  account only owns the conversation row. Every other route still answers 403.
 - **What stays closed.** `interactiveOnly` routes (keys, grants, members,
   organizations) refuse every key, acting or not. A key acts only in its own
   organization, as before.

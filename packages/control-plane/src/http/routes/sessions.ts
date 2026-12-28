@@ -1345,6 +1345,7 @@ export function sessionRoutes(deps: HttpDeps) {
     r.get(
       '/sessions/:id',
       {
+        config: { actAsGuest: true },
         schema: {
           tags: [Tag.Sessions],
           summary: 'Get session metadata',
@@ -1523,6 +1524,7 @@ export function sessionRoutes(deps: HttpDeps) {
     r.get(
       '/sessions/:id/messages',
       {
+        config: { actAsGuest: true },
         schema: {
           tags: [Tag.Sessions],
           summary: 'Get session messages',

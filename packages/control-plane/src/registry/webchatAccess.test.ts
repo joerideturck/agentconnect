@@ -68,4 +68,11 @@ describe('createWebchatAccessVerifier', () => {
       ok: true
     })
   })
+
+  it('judges a guest by the agent alone, never by a membership', async () => {
+    const guest = { ...WHO, userId: 'slack:T1:U1' }
+    expect(await verifier({ role: null })(guest)).toEqual({ ok: true })
+    const hidden = { [PRIMARY]: agent(PRIMARY, { visibility: 'restricted', sharedWith: [] }) }
+    expect(await verifier({ agents: hidden })(guest)).toEqual(REVOKED)
+  })
 })

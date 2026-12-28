@@ -22,7 +22,8 @@ export function orgOf(req: FastifyRequest): OrgId {
 /** The caller's visibility context (id + role) for the `canView`/`canEdit`/
  *  `canManageSharing` predicates — the single place routes read it from. */
 export function ctxOf(req: FastifyRequest): ViewCtx {
-  return { userId: req.orgCtx!.userId, role: req.orgCtx!.role }
+  const { userId, role, guest } = req.orgCtx!
+  return { userId, role, ...(guest ? { guest } : {}) }
 }
 
 function forbid(reply: FastifyReply, message: string): void {
