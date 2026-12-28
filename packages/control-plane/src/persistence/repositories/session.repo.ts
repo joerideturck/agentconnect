@@ -1308,7 +1308,15 @@ export class PgSessionRepo implements SessionRepo {
       // Same row predicate as `countExternalUnresolved`, so the state signal and
       // the owner-facing `hiddenSessions` diagnostic never disagree about which
       // rows are hidden.
-      await tx.$executeRaw(Prisma.sql`
+      // Two ingests that both hold the share lock and both wait to write here would deadlock, so one
+      // that is not alone on the row leaves the state to the next event that finds it free.
+      const free = await tx.$queryRaw<Array<{ provider: string }>>(Prisma.sql`
+        SELECT "provider" FROM "session_external_access_policy"
+        WHERE "orgId" = ${orgId} AND "provider" = ${cls.externalProvider}
+        FOR NO KEY UPDATE SKIP LOCKED
+      `)
+      if (free.length > 0)
+        await tx.$executeRaw(Prisma.sql`
         UPDATE "session_external_access_policy" p
         SET "state" = CASE
               WHEN EXISTS (
