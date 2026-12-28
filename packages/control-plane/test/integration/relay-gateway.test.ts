@@ -79,7 +79,8 @@ afterEach(async () => {
 
 async function start(
   over: Record<string, unknown> = {},
-  githubFetch?: (url: string, init?: RequestInit) => Promise<Response>
+  githubFetch?: (url: string, init?: RequestInit) => Promise<Response>,
+  slackFetch?: (url: string, init?: RequestInit) => Promise<Response>
 ): Promise<{ app: App; base: string }> {
   const config = relayConfig(over)
   const app = buildApp({
@@ -87,7 +88,8 @@ async function start(
     config,
     clock: systemClock,
     secretsProvider: new MemorySecretsProvider(),
-    ...(githubFetch ? { githubFetch } : {})
+    ...(githubFetch ? { githubFetch } : {}),
+    ...(slackFetch ? { slackFetch } : {})
   })
   running = app
   const address = await app.http.listen({ port: 0, host: '127.0.0.1' })
@@ -1495,6 +1497,71 @@ describe('webchat session-continuation mint + verify', () => {
       channel: 'C123'
     })
   }
+
+  it('continues a session for people without an account, each as their own Slack user', async () => {
+    const slackIds: Record<string, string> = { 'ann@example.com': 'U_ANN', 'bob@example.com': 'U_BOB' }
+    const { app, base } = await start(
+      { PUBLIC_RELAY_URL: RELAY_URL, ACT_AS_SERVICE_ACCOUNTS: 'chat-widget' },
+      undefined,
+      async (url) => {
+        const id = slackIds[new URL(url).searchParams.get('email') ?? '']
+        return new Response(
+          JSON.stringify(id ? { ok: true, user: { id, team_id: 'T1' } } : { ok: false, error: 'users_not_found' })
+        )
+      }
+    )
+    const daemonWs = await connectDaemonReady(base, CONTINUATION)
+    const { ws: relayWs } = await openRelay(base, 'pod-guest', 'wss://pod-guest.example.test', CONTINUATION)
+    await seedContinuable()
+    const botId = randomUUID()
+    await prisma.bot.create({
+      data: { id: botId, orgId: DEFAULT_ORG_ID, platform: 'slack', name: 'bot', workspaceId: 'T1', teamId: 'T1' }
+    })
+    await prisma.botSecret.create({ data: { botId, botToken: 'xoxb-x' } })
+    const account = await new PgUserRepo(prisma).createServiceAccount(DEFAULT_ORG_ID, {
+      name: 'chat-widget',
+      role: 'collaborator'
+    })
+    const key = new ApiKeyCodec({ API_KEY_PEPPER }).mint()
+    await prisma.apiKey.create({
+      data: {
+        principalType: 'user',
+        orgId: DEFAULT_ORG_ID,
+        userId: account.userId,
+        hash: key.hash,
+        displayTail: key.displayTail
+      }
+    })
+    const mint = (email: string) =>
+      app.http.inject({
+        method: 'POST',
+        url: `/api/v1/orgs/${DEFAULT_ORG_ID}/sessions/${SESSION_ID}/webchat/token`,
+        headers: { authorization: `Bearer ${key.token}`, 'x-ac-act-as': email },
+        payload: {}
+      })
+    const verify = async (credential: string) => {
+      sendFrame(relayWs, 'rc/verify', { kind: 'webchat-token', credential, conversationBinding: 'v1' })
+      return (await nextFrame(relayWs, 'rc/verify/ok')).payload as RcVerifyResult
+    }
+
+    for (const [email, id] of Object.entries(slackIds)) {
+      const minted = await mint(email)
+      expect(minted.statusCode).toBe(200)
+      const verdict = await verify(minted.json().token)
+      expect(verdict).toMatchObject({
+        ok: true,
+        userId: `slack:T1:${id}`,
+        user: email,
+        userIdentities: [`slack:T1:${id}`],
+        targetSessionId: SESSION_ID,
+        participants: [{ agentId: AGENT, callerRole: 'participant' }]
+      })
+      expect(JSON.stringify(verdict)).not.toContain(account.userId)
+    }
+    expect((await mint('stranger@example.com')).statusCode).toBe(403)
+    relayWs.close()
+    daemonWs.close()
+  })
 
   it('mints an adopting conversation, converges concurrent mints, and verifies with targetSessionId', async () => {
     const { app, base } = await start({ PUBLIC_RELAY_URL: RELAY_URL })

@@ -51,6 +51,7 @@ export interface OrgCtx {
   orgId: OrgId
   role: OrgMemberRole
   userId: string
+  guest?: true
 }
 
 declare module 'fastify' {
@@ -108,7 +109,15 @@ export function makeOrgScope(orgs: OrgRepo, orgSso?: OrgSsoSessionRule) {
         .code(403)
         .send({ error: 'Forbidden', statusCode: 403, message: 'this token is limited to read-only access' })
     }
-    req.orgCtx = { orgId: OrgId(orgId), role, userId: req.principal!.userId }
+    // A guest runs on the service account's membership but holds none of its rights: not its owner role, nor what is shared with it.
+    req.orgCtx = req.actingAsGuest
+      ? {
+          orgId: OrgId(orgId),
+          role: role === 'viewer' ? 'viewer' : 'collaborator',
+          userId: `guest:${req.actingAsEmail}`,
+          guest: true
+        }
+      : { orgId: OrgId(orgId), role, userId: req.principal!.userId }
   }
 }
 

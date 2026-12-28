@@ -50,6 +50,8 @@ export interface BuildAppDeps {
   fastify?: FastifyServerOptions
   /** GitHub REST fetch override — integration tests stub the API without network. */
   githubFetch?: FetchLike
+  /** Slack Web API fetch override for session access, for the same reason. */
+  slackFetch?: FetchLike
   /** npm dist-tags fetch override for the daemon "latest version" resolver — tests
    *  stub it (absent under NODE_ENV=test ⇒ the resolver is inert, no network). */
   daemonReleaseFetch?: FetchLike
@@ -141,6 +143,7 @@ export function buildApp(deps: BuildAppDeps): App {
   const container = buildContainer(config, deps.prisma, clock, secretsProvider, {
     ...(deps.fastify ? { fastify: deps.fastify } : {}),
     ...(deps.githubFetch ? { githubFetch: deps.githubFetch } : {}),
+    ...(deps.slackFetch ? { slackFetch: deps.slackFetch } : {}),
     ...(deps.daemonReleaseFetch ? { daemonReleaseFetch: deps.daemonReleaseFetch } : {}),
     ...(deps.connectorsFetch ? { connectorsFetch: deps.connectorsFetch } : {}),
     ...(deps.linearFetch ? { linearFetch: deps.linearFetch } : {}),

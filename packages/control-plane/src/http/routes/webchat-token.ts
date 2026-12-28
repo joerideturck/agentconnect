@@ -27,7 +27,7 @@ import type { ZodTypeProvider } from '../plugins/zod.js'
 import type { HttpDeps } from '../deps.js'
 import { AgentId, SessionId, type OrgId } from '../../domain/ids.js'
 import type { ResolvableAgent } from '../../orchestrator/placementResolver.js'
-import { canContinueSession, canView } from '../../authorization/policy.js'
+import { canContinueSession, canView, isSlackIdentity } from '../../authorization/policy.js'
 import { makeSessionAccessResolver } from '../session-access.js'
 import { maySendToSessionAgent } from '../../authorization/session-send.js'
 import { continuableSessionAudience } from '../session-send-access.js'
@@ -327,6 +327,7 @@ export function webchatTokenRoutes(deps: HttpDeps) {
       '/sessions/:sessionId/webchat/token',
       {
         preHandler: app.humanAuth,
+        config: { actAsGuest: true },
         schema: {
           tags: [Tag.Sessions],
           summary: 'Mint a session-continuation webchat token',
@@ -379,15 +380,21 @@ export function webchatTokenRoutes(deps: HttpDeps) {
                 : 'session continuation is not available yet'
           )
         }
+        // The author's own accounts on the session's platform, so the daemon can address them there (the access check resolved them).
+        const userIdentities = platformIdentities(s.platform, access.identitySet)
+        const { guest } = ctxOf(req)
+        const guestId = guest && userIdentities.find(isSlackIdentity)
+        if (guest && !guestId) return refuse(403, 'not authorized to continue this session')
+        // Only the legacy verifier knows a guest.
+        const protocol = guest ? 'legacy' : req.body?.protocol
+        // The conversation row needs a console user; for a guest that is the service account, which the token never names.
         const userId = req.principal!.userId
         const { conversationId } = await deps.repos.webchatConversation.upsertSessionTargeted(
           { orgId: agent.orgId, agentId: agent.id, userId },
           s.id
         )
         const conversationPeers = await hookConversationPeers(req, s)
-        // The author's own accounts on the session's platform, so the daemon can address them there (the access check resolved them).
-        const userIdentities = platformIdentities(s.platform, access.identitySet)
-        const ahpSelected = (req.body?.protocol ?? deps.config.WEBCHAT_PROTOCOL ?? 'legacy') === 'ahp'
+        const ahpSelected = (protocol ?? deps.config.WEBCHAT_PROTOCOL ?? 'legacy') === 'ahp'
         const peerSessions = ahpSelected
           ? await Promise.all(
               conversationPeers.map((peer) => deps.repos.session.get(orgOf(req), SessionId(peer.sessionId)))
@@ -398,14 +405,15 @@ export function webchatTokenRoutes(deps: HttpDeps) {
           orgId: agent.orgId,
           primaryAgentId: agent.id,
           conversationId,
-          protocol: req.body?.protocol,
+          protocol,
           agentIds: [agent.id, ...peerSessions.map((peer) => peer!.agentId)]
         })
         if (!attachment) return reply.code(503).send(AHP_UNAVAILABLE)
         const { token, expiresAt } = await deps.webchatTokens.mint({
           protocol: attachment.protocol,
-          userId,
-          ...(await authorIdentity(userId, req.principal!.email)),
+          ...(guestId
+            ? { userId: guestId, user: req.principal!.email ?? guestId }
+            : { userId, ...(await authorIdentity(userId, req.principal!.email)) }),
           agentId: agent.id,
           orgId: agent.orgId,
           conversationId,

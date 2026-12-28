@@ -663,3 +663,51 @@ describe('a schedule session (session-visibility.md §4.6)', () => {
     ).toBe(false)
   })
 })
+
+describe('a guest: a chat person without a console account', () => {
+  const guest: ViewCtx = { userId: 'guest:ann@example.com', role: 'collaborator', guest: true }
+  const known = new Set(['user:guest:ann@example.com', 'slack:T1:U1'])
+  const session = (over: Partial<SessionViewable> = {}): SessionViewable => ({
+    visibility: 'external',
+    ownerIdentity: null,
+    platform: 'slack',
+    externalProvider: 'slack',
+    externalScopeId: 'scope-1',
+    externalResolution: 'settled',
+    ...over
+  })
+  const access = (...scopes: string[]) => ({
+    policies: [{ provider: 'slack', readFenceRev: null }],
+    allowedScopes: scopes.map((id) => ({ id, aclRevision: 1n })),
+    decisionAt: new Date()
+  })
+  const both = (s: SessionViewable, identities: Set<string>, scopes: string[]) => [
+    canViewSession(s, guest, identities, access(...scopes)),
+    canContinueSession(s, guest, identities, access(...scopes))
+  ]
+
+  it('reads and continues a Slack session of a conversation they may see, and no other', () => {
+    expect(both(session(), known, ['scope-1'])).toEqual([true, true])
+    expect(both(session(), known, [])).toEqual([false, false])
+  })
+
+  it('reaches their own direct message and nobody else’s', () => {
+    const dm = (ownerIdentity: string) =>
+      session({ visibility: 'private', ownerIdentity, externalProvider: null, externalScopeId: null })
+    expect(both(dm('slack:T1:U1'), known, [])).toEqual([true, true])
+    expect(both(dm('slack:T1:U2'), known, [])).toEqual([false, false])
+  })
+
+  it('sees nothing until their Slack user is known, and no session of another origin', () => {
+    const open = { visibility: 'org', externalProvider: null } as const
+    expect(both(session(open), known, [])).toEqual([true, true])
+    expect(both(session(open), new Set(['user:guest:ann@example.com']), [])).toEqual([false, false])
+    for (const platform of ['webchat', 'github', null, undefined]) {
+      expect(both(session({ ...open, platform }), known, [])).toEqual([false, false])
+    }
+  })
+
+  it('edits no agent', () => {
+    expect(canEdit({ visibility: 'org', sharedWith: [] }, guest)).toBe(false)
+  })
+})

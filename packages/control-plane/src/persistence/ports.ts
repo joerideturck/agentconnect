@@ -214,6 +214,9 @@ export interface AzureDevOpsUserIdentityStore {
 export interface ViewCtx {
   userId: string
   role: OrgMemberRole
+  /** A chat person without a console account (daemon-api-key-auth.md, Acting as a member): reads and continues
+   *  Slack sessions through their own Slack identity, edits nothing. */
+  guest?: true
 }
 
 /** The visibility-bearing fields every shareable resource carries. Selected

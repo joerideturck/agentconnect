@@ -20,6 +20,11 @@ export const AuthorizationAction = {
 
 export type AuthorizationAction = (typeof AuthorizationAction)[keyof typeof AuthorizationAction]
 
+/** A Slack user's identity key. A guest's webchat token carries it as the user id, which no console account has. */
+export function isSlackIdentity(key: string): boolean {
+  return /^slack:[^:]+:[^:]+$/.test(key)
+}
+
 /** The visibility-bearing session fields needed by the policy. */
 export interface SessionViewable {
   visibility: SessionVisibility
@@ -102,7 +107,7 @@ function resourceIsVisible(resource: Shareable, principal: ViewCtx): boolean {
 }
 
 function resourceIsEditable(resource: Shareable, principal: ViewCtx): boolean {
-  return principal.role !== 'viewer' && resourceIsVisible(resource, principal)
+  return !principal.guest && principal.role !== 'viewer' && resourceIsVisible(resource, principal)
 }
 
 /** An agent's own background work, in assistant mode or not, takes its owning session's audience, so none of its viewers may change it. */
@@ -198,6 +203,11 @@ function externalSessionIsVisible(
   return externalScopeIsAllowed(provider, resource.externalScopeId, snapshot)
 }
 
+/** A guest reaches Slack sessions alone, and only once their Slack user is known; the session's own audience then decides. */
+function guestMayReach(resource: SessionViewable, identitySet: ReadonlySet<string>): boolean {
+  return resource.platform === 'slack' && [...identitySet].some(isSlackIdentity)
+}
+
 /** A provider decision admits a recorded scope: its provider has a durable policy and the scope is allowed; sessions and artifacts share it. */
 export function externalScopeIsAllowed(
   provider: string | null | undefined,
@@ -231,6 +241,7 @@ export function can(principal: ViewCtx, request: AuthorizationRequest): boolean 
         (request.resource.createdByUserId === principal.userId && resourceIsEditable(request.resource, principal))
       )
     case AuthorizationAction.SessionView:
+      if (principal.guest && !guestMayReach(request.resource, request.identitySet)) return false
       return request.resource.externalProvider
         ? request.resource.visibility === 'private'
           ? identityOwnsSession(request.resource, request.identitySet)
@@ -263,6 +274,7 @@ export function can(principal: ViewCtx, request: AuthorizationRequest): boolean 
     // Continuing is a write riding on view, so a viewer is refused even their own; a private session stays its owner's and listed members'.
     case AuthorizationAction.SessionContinue:
       if (principal.role === 'viewer') return false
+      if (principal.guest && !guestMayReach(request.resource, request.identitySet)) return false
       if (request.resource.visibility === 'private') {
         return (
           identityOwnsSession(request.resource, request.identitySet) || sharedWithPrincipal(request.resource, principal)

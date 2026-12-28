@@ -3,7 +3,7 @@ import { cacheOptions } from '../cache.js'
 import type { FetchLike } from '../github/api.js'
 import type { Clock } from '../domain/clock.js'
 import type { BotRecord, BotRepo, BotSecretStore, ExternalScopeRecord } from '../persistence/ports.js'
-import { BotId } from '../domain/ids.js'
+import { BotId, type OrgId } from '../domain/ids.js'
 import type { LogtoIdentityService } from '../github/logto-identity.js'
 import type {
   SessionAccessIssue,
@@ -263,6 +263,8 @@ export class SlackSessionAccessService implements SessionAccessPlugin {
    *  and a bot id is org-owned, which keeps two orgs sharing a workspace out
    *  of each other's entries. */
   private readonly workspaceAccessCache: LRUCache<string, CheckedWorkspaceAccess>
+  /** Email to Slack identity, `key: null` for an address no workspace member holds; a failed lookup is never kept. */
+  private readonly emailIdentities: LRUCache<string, { key: string | null }>
   /** (bot, credential revision, channel) → audience. Shared across viewers,
    *  unlike `cache` and `workspaceAccessCache`, which are per principal.
    *  `fetch` hands concurrent callers of one key the same promise, and drops
@@ -307,6 +309,7 @@ export class SlackSessionAccessService implements SessionAccessPlugin {
     this.cache = new LRUCache(cacheOptions(deps.clock, MAX_CACHE_ENTRIES))
     this.gracedAllows = new LRUCache(cacheOptions(deps.clock, MAX_CACHE_ENTRIES))
     this.workspaceAccessCache = new LRUCache(cacheOptions(deps.clock, MAX_CACHE_ENTRIES))
+    this.emailIdentities = new LRUCache(cacheOptions(deps.clock, MAX_CACHE_ENTRIES))
     this.audiences = new LRUCache({
       ...cacheOptions(deps.clock, MAX_CACHE_ENTRIES),
       ttl: this.recheckMs,
@@ -333,11 +336,63 @@ export class SlackSessionAccessService implements SessionAccessPlugin {
     return this.deps.identity !== undefined
   }
 
-  async addViewerIdentities({ request, identitySet }: SessionAccessViewer): Promise<void> {
+  async addViewerIdentities({ request, orgId, identitySet }: SessionAccessViewer): Promise<void> {
     const subject = request.oidcSubject
-    if (!subject || !this.deps.identity) return
-    const identity = await this.deps.identity.slackIdentityFor(subject)
-    if (identity) identitySet.add(`slack:${identity.teamId}:${identity.userId}`)
+    const identity = subject && this.deps.identity ? await this.deps.identity.slackIdentityFor(subject) : null
+    if (identity) {
+      identitySet.add(`slack:${identity.teamId}:${identity.userId}`)
+      return
+    }
+    // Acting as a member (daemon-api-key-auth.md): the caller verified this email, so it stands in for the missing link.
+    if (request.actingAsEmail) {
+      for (const key of await this.identitiesByEmail(orgId, request.actingAsEmail)) identitySet.add(key)
+    }
+  }
+
+  /** The Slack user holding `email` in each workspace the org has a live bot in. */
+  private async identitiesByEmail(orgId: OrgId, email: string): Promise<string[]> {
+    const realms = new Set<string>()
+    for (const bot of await this.deps.bots.listForOrg(orgId)) {
+      const realmKey = bot.workspaceId ?? bot.teamId
+      if (bot.platform === 'slack' && bot.revokedAt === null && realmKey) realms.add(realmKey)
+    }
+    const found = await Promise.all([...realms].map((realmKey) => this.identityByEmail(orgId, realmKey, email)))
+    return found.filter((key) => key !== null)
+  }
+
+  private async identityByEmail(orgId: OrgId, realmKey: string, email: string): Promise<string | null> {
+    const cacheKey = [orgId, realmKey, email].join(':')
+    const cached = this.emailIdentities.get(cacheKey)
+    if (cached) return cached.key
+    const failed = (reason: DegradedReason): null => {
+      this.deps.log?.warn({ provider: 'slack', reason }, 'slack user lookup by email failed')
+      return null
+    }
+    try {
+      const checker = await this.designatedChecker(orgId, realmKey)
+      if (!checker) return failed('bot_scope_missing')
+      const secret = await this.deps.botSecrets.get(orgId, checker.id)
+      if (!secret?.botToken) return failed('bot_token_missing')
+      const body = await this.slackCall<{
+        ok?: boolean
+        error?: unknown
+        user?: { id?: unknown; team_id?: unknown; deleted?: unknown; is_bot?: unknown }
+      }>(`users.lookupByEmail?email=${encodeURIComponent(email)}`, secret.botToken, AbortSignal.timeout(TIMEOUT_MS))
+      if (!body.ok) {
+        const failure = failureVerdict(body.error)
+        if (failure.decision === 'unknown') return failed(failure.reason)
+      }
+      const user = body.ok ? body.user : undefined
+      // Only the workspace's own live member: a Slack Connect stranger can hold the address in another workspace.
+      const key =
+        typeof user?.id === 'string' && user.team_id === realmKey && user.deleted !== true && user.is_bot !== true
+          ? `slack:${realmKey}:${user.id}`
+          : null
+      this.emailIdentities.set(cacheKey, { key }, { ttl: key ? this.recheckMs : DENY_TTL_MS })
+      return key
+    } catch (error) {
+      return failed(thrownReason(error))
+    }
   }
 
   async resolve(scopes: readonly ExternalScopeRecord[], viewer: SessionAccessViewer): Promise<SessionAccessResult> {

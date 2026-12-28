@@ -221,7 +221,13 @@ describe('humanAuthPlugin acting as a member', () => {
       principal: req.principal,
       oidcSubject: req.oidcSubject ?? null,
       apiKeyId: req.apiKeyId,
-      actingAsFromUserId: req.actingAsFromUserId ?? null
+      actingAsFromUserId: req.actingAsFromUserId ?? null,
+      actingAsEmail: req.actingAsEmail ?? null
+    }))
+    app.get('/api/v1/guest', { preHandler: app.humanAuth, config: { actAsGuest: true } }, async (req) => ({
+      principal: req.principal,
+      oidcSubject: req.oidcSubject ?? null,
+      guest: req.actingAsGuest ?? false
     }))
     await app.ready()
     return app
@@ -242,7 +248,8 @@ describe('humanAuthPlugin acting as a member', () => {
       principal: { userId: 'user-ann', email: 'ann@example.com' },
       oidcSubject: 'sub-ann',
       apiKeyId: 'key-sa',
-      actingAsFromUserId: 'sa-1'
+      actingAsFromUserId: 'sa-1',
+      actingAsEmail: 'ann@example.com'
     })
     expect(actAsAllowed).toHaveBeenCalledWith({ apiKeyId: 'key-sa', userId: 'sa-1', orgId: 'org-1' })
     expect(resolveActAs).toHaveBeenCalledWith('org-1', 'ann@example.com')
@@ -263,7 +270,8 @@ describe('humanAuthPlugin acting as a member', () => {
     expect(response.json()).toMatchObject({
       principal: { userId: 'sa-1' },
       oidcSubject: null,
-      actingAsFromUserId: null
+      actingAsFromUserId: null,
+      actingAsEmail: null
     })
     expect(resolveActAs).not.toHaveBeenCalled()
   })
@@ -273,6 +281,18 @@ describe('humanAuthPlugin acting as a member', () => {
     const response = await probe(app, { 'x-ac-act-as': 'nobody@example.com' })
     expect(response.statusCode).toBe(403)
     expect(response.json().message).toBe('cannot act as that member')
+  })
+
+  it('admits someone who is no member as a guest, only where the route takes one', async () => {
+    const app = await appActingAs()
+    const ask = (email: string) =>
+      app.inject({ url: '/api/v1/guest', headers: { authorization: 'Bearer k3y', 'x-ac-act-as': email } })
+    expect((await ask('nobody@example.com')).json()).toEqual({
+      principal: { userId: 'sa-1', email: 'nobody@example.com' },
+      oidcSubject: null,
+      guest: true
+    })
+    expect((await ask('ann@example.com')).json()).toMatchObject({ principal: { userId: 'user-ann' }, guest: false })
   })
 
   it('refuses a key of an account that is not listed, even a full one', async () => {

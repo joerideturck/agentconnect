@@ -30,7 +30,7 @@ export interface SessionAccessIssue {
 }
 
 export interface SessionAccessViewer {
-  request: Pick<FastifyRequest, 'oidcSubject' | 'log'>
+  request: Pick<FastifyRequest, 'oidcSubject' | 'actingAsEmail' | 'log'>
   orgId: OrgId
   userId: string
   identitySet: Set<string>
