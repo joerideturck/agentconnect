@@ -1687,6 +1687,7 @@ import {
   DEFAULT_WEB_APP_URL,
   DREAM_EXTRACTION_LIMIT_MS,
   HEADLESS_PASS_LIMIT_MS,
+  HOST_START_LIMIT_MS,
   FEISHU_STREAM_FLUSH_MS,
   SLACK_STREAM_FLUSH_MS,
   IDLE_FLUSH_MS,
@@ -28396,7 +28397,9 @@ export class Daemon {
       )
       // Stop only the host that owns this session, shared or its own; the agent's other hosts keep running.
       const cleanup =
-        entry.lifecycleCleanup ?? entry.selectedHost?.stop(0) ?? this.stopHostByKey(this.hostKeyFor(agentId, key), 0)
+        entry.lifecycleCleanup ??
+        entry.selectedHost?.stop(0) ??
+        this.stopHostByKey(this.hostKeyFor(agentId, key), 0, { abandonStartAfterMs: ms })
       entry.lifecycleCleanup ??= cleanup
       const stopped = cleanup.catch((err) => {
         return this.fenceLifecycleCleanupFailure(agentId, key, entry, err)
@@ -30548,7 +30551,7 @@ export class Daemon {
         userClaudeToken
       )
       try {
-        await withStartupPhase('runtime', () => host.start())
+        await withStartupPhase('runtime', () => this.startHostWithin(host, HOST_START_LIMIT_MS))
         if (this.hostStartGeneration.get(key) !== generation) {
           throw new Error(`host start superseded for ${label}`)
         }
@@ -32068,7 +32071,12 @@ export class Daemon {
   /** Stop and evict one host. The teardown is registered in `hostStopping` so a concurrent
    *  ensureHostAsync waits for both the adapter and any superseded cold workspace preparation
    *  instead of spawning against a still-mutating old generation. */
-  private async stopHostByKey(key: HostKey, deadlineMs?: number): Promise<void> {
+  private async stopHostByKey(
+    key: HostKey,
+    deadlineMs?: number,
+    /** Stop waiting for a start that never settles after this long; its generation is already fenced, so a late one reaps itself. */
+    opts: { abandonStartAfterMs?: number } = {}
+  ): Promise<void> {
     const agentId = hostKeyAgentId(key)
     const sessionKey = hostKeySessionKey(key)
     const supersededStarts: Promise<AcpHost>[] = []
@@ -32123,7 +32131,16 @@ export class Daemon {
     // generation has no host yet, but its promise remains part of this fence:
     // reconcile must not release admission while clone/pull/install still runs.
     const hostStop = host ? Promise.resolve().then(() => host.stop(deadlineMs)) : Promise.resolve()
-    const stop = Promise.allSettled([hostStop, ...supersededStarts])
+    const startsSettled = Promise.allSettled(supersededStarts)
+    const startsDone =
+      opts.abandonStartAfterMs === undefined || supersededStarts.length === 0
+        ? startsSettled
+        : this.settledWithin(startsSettled, opts.abandonStartAfterMs, () =>
+            this.log.warn(
+              `acp: agent "${hostKeyLabel(key)}" start did not settle within ${opts.abandonStartAfterMs}ms of its stop — abandoning it`
+            )
+          )
+    const stop = Promise.allSettled([hostStop, startsDone])
       .then(async ([hostResult]) => {
         if (hostResult?.status === 'rejected') throw hostResult.reason
         if (launch && this.microsandbox) {
@@ -32154,6 +32171,32 @@ export class Daemon {
       clearMemoryExtractionQuarantines()
       removeConfigFiles()
     }
+  }
+
+  /** Resolve once `work` settles, or after `ms` with `onTimeout` called. */
+  private settledWithin(work: Promise<unknown>, ms: number, onTimeout: () => void): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = this.clock.setTimeout(() => {
+        onTimeout()
+        resolve()
+      }, ms)
+      const settled = (): void => {
+        this.clock.clearTimeout(timer)
+        resolve()
+      }
+      void work.then(settled, settled)
+    })
+  }
+
+  /** Start a host, failing a start that never settles; one that settles late is stopped, since nothing owns it any more. */
+  private async startHostWithin(host: AcpHost, ms: number): Promise<void> {
+    const start = host.start()
+    let timedOut = false
+    await this.settledWithin(start, ms, () => (timedOut = true))
+    if (!timedOut) return await start
+    const reap = (): void => void host.stop(0).catch(() => {})
+    void start.then(reap, reap)
+    throw new Error(`agent runtime did not start within ${ms}ms`)
   }
 
   /**
