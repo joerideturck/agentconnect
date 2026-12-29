@@ -88,4 +88,41 @@ describe('the console’s session lists', () => {
     await act(async () => root.unmount())
     host.remove()
   })
+
+  it('wait for a hidden tab to be shown before refetching on session events', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const reads = stubListReads()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () =>
+      root.render(
+        // Focus revalidation is SWR's own; off, only the held refresh can refetch.
+        <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false, revalidateOnFocus: false }}>
+          <ConsoleDataProvider>
+            <AgentSessions />
+          </ConsoleDataProvider>
+        </SWRConfig>
+      )
+    )
+    await act(() => vi.waitFor(() => expect(reads).toEqual({ orgWide: 1, agent: 1 })))
+
+    visibility.mockReturnValue('hidden')
+    await act(async () => {
+      sse.handlers?.onSession()
+      sse.handlers?.onSession()
+      await new Promise((resolve) => setTimeout(resolve, 800))
+    })
+    expect(reads).toEqual({ orgWide: 1, agent: 1 })
+
+    visibility.mockReturnValue('visible')
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.waitFor(() => expect(reads).toEqual({ orgWide: 2, agent: 2 }), { timeout: 3000 })
+    })
+
+    await act(async () => root.unmount())
+    host.remove()
+    visibility.mockRestore()
+  })
 })

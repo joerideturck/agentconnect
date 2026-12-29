@@ -1095,13 +1095,25 @@ export function ConsoleDataProvider({ children }: { children: ReactNode }) {
     // An organization this session must first sign in to refuses the stream too.
     if (orgLoading || !activeOrg || ssoGated) return
 
+    // A hidden tab holds its refresh until it is shown, so tabs nobody looks at do not reload on every event.
+    let refreshWhenShown = false
     const scheduleSessionRefresh = () => {
       if (sessionRefreshGenerationRef.current !== generation || sessionRefreshTimerRef.current) return
+      if (document.visibilityState === 'hidden') {
+        refreshWhenShown = true
+        return
+      }
       sessionRefreshTimerRef.current = setTimeout(() => {
         sessionRefreshTimerRef.current = null
         void drainSessionRefreshes(generation)
       }, SESSION_EVENT_REFRESH_DEBOUNCE_MS)
     }
+    const onVisibilityChange = () => {
+      if (!refreshWhenShown || document.visibilityState === 'hidden') return
+      refreshWhenShown = false
+      scheduleSessionRefresh()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
     // A reconnect after the first one follows a gap, often a Control Plane restart whose daemons are still re-registering.
     let connected = false
     let presenceRechecks: ReturnType<typeof setTimeout>[] = []
@@ -1129,6 +1141,7 @@ export function ConsoleDataProvider({ children }: { children: ReactNode }) {
     return () => {
       sessionRefreshGenerationRef.current++
       sessionRefreshDirtyRef.current = false
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       unsubscribe()
       presenceRechecks.forEach(clearTimeout)
       if (sessionRefreshTimerRef.current) {
