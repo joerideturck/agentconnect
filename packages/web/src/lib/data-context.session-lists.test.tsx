@@ -125,4 +125,41 @@ describe('the console’s session lists', () => {
     host.remove()
     visibility.mockRestore()
   })
+
+  it('pause between reloads while session events keep arriving', async () => {
+    const reads = stubListReads()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () =>
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false, revalidateOnFocus: false }}>
+          <ConsoleDataProvider>
+            <AgentSessions />
+          </ConsoleDataProvider>
+        </SWRConfig>
+      )
+    )
+    await act(() => vi.waitFor(() => expect(reads).toEqual({ orgWide: 1, agent: 1 })))
+
+    vi.useFakeTimers()
+    try {
+      const eventsFor = async (ms: number) => {
+        for (let t = 0; t < ms; t += 100) {
+          sse.handlers?.onSession()
+          await act(() => vi.advanceTimersByTimeAsync(100))
+        }
+      }
+      // The first event reloads right after the debounce, and the ones behind it wait out the pause.
+      await eventsFor(14_000)
+      expect(reads).toEqual({ orgWide: 2, agent: 2 })
+      await eventsFor(3_000)
+      expect(reads).toEqual({ orgWide: 3, agent: 3 })
+    } finally {
+      vi.useRealTimers()
+    }
+
+    await act(async () => root.unmount())
+    host.remove()
+  })
 })

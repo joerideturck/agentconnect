@@ -339,6 +339,8 @@ interface ConsoleData {
 
 const Ctx = createContext<ConsoleData | null>(null)
 const SESSION_EVENT_REFRESH_DEBOUNCE_MS = 500
+// Rest between event-driven reloads. Without it a busy organization keeps one open tab reloading back to back.
+const SESSION_EVENT_REFRESH_PAUSE_MS = 15_000
 const DAEMON_REFRESH_MS = 15_000
 /** Re-read agent and daemon presence this long after the session stream recovers; daemons redial within a 10 s CP handoff window. */
 const STREAM_RECOVERY_PRESENCE_RECHECK_MS = [3_000, 10_000]
@@ -1079,6 +1081,8 @@ export function ConsoleDataProvider({ children }: { children: ReactNode }) {
           } catch {
             // SWR retains the last good pages and exposes the revalidation error.
           }
+          // Events during the pause mark the lists dirty, so they share the next reload.
+          await new Promise((resolve) => setTimeout(resolve, SESSION_EVENT_REFRESH_PAUSE_MS))
         } while (sessionRefreshDirtyRef.current && sessionRefreshGenerationRef.current === generation)
       } finally {
         if (sessionRefreshGenerationRef.current === generation) sessionRefreshInFlightRef.current = false
