@@ -321,7 +321,7 @@ import { recordedImageModels, type MicrosandboxManager, type MicrosandboxEnviron
 import { probeImageModels } from './microsandbox/model-probe.js'
 import { localShimGitRunner } from './execution/local-git.js'
 import type { GitRunner } from './workspace/git-runner.js'
-import { AgentWorkspaceScheduler } from './workspace/agent-workspace-scheduler.js'
+import { AgentWorkspaceScheduler, WorkspacePreparationStalledError } from './workspace/agent-workspace-scheduler.js'
 import { openTaskDiff, TaskDiffIneligible, TaskDiffUnavailable, type TaskDiff } from './workspace/task-diff.js'
 import {
   localMicrosandboxEnvironment,
@@ -10579,7 +10579,7 @@ export class Daemon {
     }
     return ownSessionKey !== undefined
       ? this.workspacePreparations.shared(agent.id, ownSessionKey, guarded)
-      : this.workspacePreparations.exclusive(agent.id, guarded)
+      : this.workspacePreparations.exclusive(agent.id, guarded, { pastStalled: true })
   }
 
   private enqueueAgentWorkspaceMutation<T>(agentId: string, operation: () => Promise<T>): Promise<T> {
@@ -10734,9 +10734,11 @@ export class Daemon {
   // A canonical rename converges the primary and every session clone in place, keeping warm hosts; a session clone that would not follow gets its host evicted (its next turn re-prepares and refuses an untrusted origin), and a primary that would not follow means the ordinary cold workspace path. Answers whether the warm hosts may stay.
   private async convergeWorkspaceRename(agent: LoadedAgent): Promise<boolean> {
     try {
-      const { unconvergedSessions } = await this.enqueueAgentWorkspacePreparation(agent, () =>
-        this.workspaces.convergeGithubAppWorkspaceRename(agent)
-      )
+      // It rewrites the session clones too, so it is a mutation: never beside a stalled preparation.
+      const { unconvergedSessions } = await this.enqueueAgentWorkspaceMutation(agent.id, async () => {
+        this.assertCurrentWorkspacePreparation(agent)
+        return await this.workspaces.convergeGithubAppWorkspaceRename(agent)
+      })
       await this.evictSessionHosts(agent.id, unconvergedSessions)
       return true
     } catch (err) {
@@ -35093,9 +35095,15 @@ export class Daemon {
       return result
     }
     // A session's own clones are its alone: their removal queues as that session's work, not as an agent-wide mutation whose fence holds every host start behind the whole preparation queue.
-    return rec.workspaceIsolation === 'session' && !this.clusterConversionDue(agent)
-      ? this.workspacePreparations.shared(rec.agentId, rec.key, cleanup)
-      : this.withWorkspaceAdmissionFence(rec.agentId, cleanup)
+    const removal =
+      rec.workspaceIsolation === 'session' && !this.clusterConversionDue(agent)
+        ? this.workspacePreparations.shared(rec.agentId, rec.key, cleanup)
+        : this.withWorkspaceAdmissionFence(rec.agentId, cleanup)
+    return removal.catch((err: unknown): SessionWorktreeCleanupResult => {
+      // The next pass judges it again.
+      if (err instanceof WorkspacePreparationStalledError) return { outcome: 'failed', error: err.message }
+      throw err
+    })
   }
 
   /** Whether a session may have `files/<leaf>` beside the agent's roots to retire: asked of this disk, and of a pool agent's volume only while its pod is already up. */

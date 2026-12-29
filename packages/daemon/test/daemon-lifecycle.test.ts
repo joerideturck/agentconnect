@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { CRON_RUN_SKIPPED_FEATURE, MAX_TASK_LIST_TASKS, type SessionPurged } from '@agentconnect.md/protocol'
 import { agentHostKey, sessionHostKey, sessionKeyDirName } from '../src/acp/host-key.js'
 import { Daemon } from '../src/daemon.js'
+import { WorkspacePreparationStalledError } from '../src/workspace/agent-workspace-scheduler.js'
 import { LONG_IDLE_SKIP_AFTER_TTLS, LONG_IDLE_SKIP_REPORT_INTERVAL_MS } from '../src/daemon/constants.js'
 import { buildCpClientDeps } from '../src/cp/cp-client-deps.js'
 import { executeTool } from '../src/mcp/ops.js'
@@ -4347,6 +4348,34 @@ describe('Daemon session retention GC (#485)', () => {
 
     await daemon.stop()
   })
+
+  it.each([
+    ['session', 'shared'],
+    ['shared', 'exclusive']
+  ])(
+    'reports the removal of a %s-isolated workspace as failed while a stalled preparation may still write there',
+    async (workspaceIsolation, admission) => {
+      const daemon = new Daemon({
+        slackAppFactory: fakeSlackAppFactory(),
+        root: scaffold({}, { retention: '7d' }),
+        hostFactory: () => quietHost() as any,
+        clock: new FakeClock()
+      })
+      await daemon.start()
+      const rec = { key: 'iso-1', agentId: 'bot-a', platform: 'slack', workspaceIsolation } as any
+      vi.spyOn(daemon as any, 'sessionRetentionActive').mockResolvedValue(false)
+      vi.spyOn(daemon as any, 'sessionMayOwnDirectories').mockReturnValue(true)
+      const judge = vi.spyOn(daemon as any, 'judgeSessionDirectories')
+      vi.spyOn((daemon as any).workspacePreparations, admission).mockRejectedValue(
+        new WorkspacePreparationStalledError('iso-1', 180_000)
+      )
+
+      await expect((daemon as any).cleanupSessionWorktree(rec)).resolves.toMatchObject({ outcome: 'failed' })
+      expect(judge).not.toHaveBeenCalled()
+      vi.restoreAllMocks()
+      await daemon.stop()
+    }
+  )
 
   it('keeps the session row until VM destruction succeeds, retries the next sweep, then collects images', async () => {
     const daemon = new Daemon({
