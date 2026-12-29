@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import pgDriver from 'pg'
 import { mkdtempSync } from 'node:fs'
@@ -13,6 +13,7 @@ import {
   type StoreDatabase,
   type TranscriptEntry,
   OBSERVATION_SWEEP_INSERTS,
+  OBSERVATION_SWEEP_MIN_INTERVAL_MS,
   SCHEMA_VERSION,
   transcriptChannelKey,
   transcriptPromptText
@@ -4240,6 +4241,52 @@ describe('the observation floor (message-intake.md §8 rule 2)', () => {
         admission: { agentId: 'bot-a', sessionKey: 'k:CF:TF:bot-a' }
       })
     expect(await s.sweepObservations('', 'CF')).toBe(0)
+    await s.close()
+  })
+
+  it('arms at most one sweep per interval for a busy conversation', async () => {
+    const s = await store()
+    let now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const sweep = vi.spyOn(s, 'sweepObservations').mockResolvedValue(0)
+    let ts = 1
+    const write = async (n: number) => {
+      for (let i = 0; i < n; i++) await s.appendTranscript(text(ts++))
+    }
+    await write(OBSERVATION_SWEEP_INSERTS)
+    expect(sweep).toHaveBeenCalledTimes(1)
+    await write(OBSERVATION_SWEEP_INSERTS * 3)
+    expect(sweep).toHaveBeenCalledTimes(1)
+    now += OBSERVATION_SWEEP_MIN_INTERVAL_MS
+    await write(1)
+    expect(sweep).toHaveBeenCalledTimes(2)
+    sweep.mockRestore()
+    clock.mockRestore()
+    await s.close()
+  })
+
+  it('admits a tool call in its own thread only, when another thread reused its id', async () => {
+    const s = await store()
+    const call = (thread: string, sessionKey: string) => ({
+      channel: 'CF',
+      thread,
+      ts: `tc-${thread}`,
+      sender: 'bot-a',
+      toolCallId: 'tc-1',
+      title: 'Bash',
+      body: '{}',
+      admission: { agentId: 'bot-a', sessionKey }
+    })
+    await s.insertToolCall(call('T1', 'k:CF:T1:bot-a'))
+    // The first call's row loses its admission; the second thread's call must not take it over.
+    await (s as unknown as { db: { exec(sql: string): Promise<unknown> } }).db.exec('DELETE FROM transcript_recipient')
+    await s.insertToolCall(call('T2', 'k:CF:T2:bot-a'))
+    const admitted = (await (
+      s as unknown as { db: { prepare(sql: string): { all(): Promise<{ thread: string }[]> } } }
+    ).db
+      .prepare('SELECT t.thread AS thread FROM transcript_recipient tr JOIN transcript t ON t.seq = tr.seq')
+      .all()) as { thread: string }[]
+    expect(admitted.map((r) => r.thread)).toEqual(['T2'])
     await s.close()
   })
 

@@ -1028,6 +1028,9 @@ export type ChannelTextRow = Pick<
 /** How many inserts into one conversation arm an observation sweep for it. */
 export const OBSERVATION_SWEEP_INSERTS = 32
 
+/** The least time between two armed sweeps of one conversation: a sweep reads all of it, so a busy one must not pay that per few inserts. */
+export const OBSERVATION_SWEEP_MIN_INTERVAL_MS = 10 * 60_000
+
 /**
  * A durably-persisted admitted-but-not-yet-completed inbox message (§6.9 #353). Holds the
  * bits needed to reconstruct a QueueEntry's DispatchContext on replay — everything EXCEPT
@@ -3291,6 +3294,7 @@ export class LocalStore {
   private transcriptMutationListener?: (mutation: TranscriptMutation) => void | Promise<void>
   /** Per-(orgId, channel) insert counter arming the §8 rule 2 sweep. */
   private readonly observationSweepCounters = new Map<string, number>()
+  private readonly observationSweptAt = new Map<string, number>()
   private readonly pendingToolWrites = new Map<string, PendingToolWrite>()
   private pendingToolWriteBytes = 0
   private toolWriteTimer?: ReturnType<typeof setTimeout>
@@ -7521,9 +7525,10 @@ export class LocalStore {
         }
   }
 
-  /** The admission for a card/tool row, found by the identity its own upsert dedups on. */
+  /** The admission for a card/tool row, found by the identity its own upsert dedups on. Naming the
+   *  thread lets `transcript_agent_tool_call` seek the row; without it a long channel is read whole. */
   private cardAdmissionStatement(
-    e: { channel: string; sender: string },
+    e: { channel: string; thread: string; sender: string },
     orgId: string,
     kind: string,
     cardId: string,
@@ -7533,8 +7538,8 @@ export class LocalStore {
       kind: 'run',
       sql: `INSERT OR IGNORE INTO transcript_recipient (seq, agentId, sessionKey)
             SELECT t.seq, ?, ? FROM transcript t
-             WHERE t.orgId = ? AND t.channel = ? AND t.sender = ? AND t.tool_call_id = ? AND t.kind = ?`,
-      params: [admission.agentId, admission.sessionKey, orgId, e.channel, e.sender, cardId, kind]
+             WHERE t.orgId = ? AND t.channel = ? AND t.thread = ? AND t.sender = ? AND t.tool_call_id = ? AND t.kind = ?`,
+      params: [admission.agentId, admission.sessionKey, orgId, e.channel, e.thread, e.sender, cardId, kind]
     }
   }
 
@@ -9269,17 +9274,23 @@ export class LocalStore {
     return Number(result.changes)
   }
 
-  /** Arm a sweep for one conversation: every {@link OBSERVATION_SWEEP_INSERTS} inserts, from a
-   *  microtask so it never runs inside a caller's {@link transcriptMutex} hold, which is not
-   *  reentrant. A missed pass the idle {@link sweepAllObservations} takes. */
+  /** Arm a sweep for one conversation: every {@link OBSERVATION_SWEEP_INSERTS} inserts, at
+   *  most once per {@link OBSERVATION_SWEEP_MIN_INTERVAL_MS}, from a microtask so it never runs
+   *  inside a caller's {@link transcriptMutex} hold, which is not reentrant. A missed pass the idle {@link sweepAllObservations} takes. */
   private armObservationSweep(orgId: string, channel: string): void {
     const key = `${orgId}\u0000${channel}`
     const count = (this.observationSweepCounters.get(key) ?? 0) + 1
-    if (count < OBSERVATION_SWEEP_INSERTS) {
+    const sweptAt = this.observationSweptAt.get(key)
+    const now = Date.now()
+    if (
+      count < OBSERVATION_SWEEP_INSERTS ||
+      (sweptAt !== undefined && now - sweptAt < OBSERVATION_SWEEP_MIN_INTERVAL_MS)
+    ) {
       this.observationSweepCounters.set(key, count)
       return
     }
     this.observationSweepCounters.set(key, 0)
+    this.observationSweptAt.set(key, now)
     queueMicrotask(() => {
       void this.sweepObservations(orgId, channel).catch(() => undefined)
     })
