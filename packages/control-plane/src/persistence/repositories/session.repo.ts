@@ -74,6 +74,7 @@ import { takesCurrentSession } from '../../domain/webchat-current-session.js'
 import { sharedMemoryExcluded } from '../../domain/session-visibility.js'
 import { sessionViewerSql } from './session-access-sql.js'
 import { UNREAD_ACTIVITY_SQL } from '../unread.js'
+import { concurrencyLimiter } from '../concurrency-limiter.js'
 
 /** Webchat conversation ids are CP-minted UUIDs; any other `channel` shape can
  *  never name a `webchat_conversation` row, so the fence path skips it. */
@@ -566,8 +567,12 @@ function toFacetRecord(row: SessionFacetDbRow): SessionFacetRecord {
   }
 }
 
+/** Session-list reads scan most of an org's sessions, so a burst of them must not take every pooled connection from daemon requests. */
+const LIST_READ_CONCURRENCY = 4
+
 export class PgSessionRepo implements SessionRepo {
   private readonly sessionPolicyEnforcement: boolean
+  private readonly listRead = concurrencyLimiter(LIST_READ_CONCURRENCY)
 
   constructor(
     private readonly db: PrismaLike,
@@ -1419,19 +1424,23 @@ export class PgSessionRepo implements SessionRepo {
     const pageWhere = pageWhereSql(q, true)
     const countWhere = pageWhereSql(q, false)
     const [rows, totalRows] = await Promise.all([
-      this.db.$queryRaw<SessionMeta[]>(Prisma.sql`
+      this.listRead(() =>
+        this.db.$queryRaw<SessionMeta[]>(Prisma.sql`
         SELECT s.*
         FROM "session_meta" AS s
         ${pageWhere}
         ORDER BY s."lastActivityAt" DESC, s."startedAt" DESC, s."id" DESC
         LIMIT ${q.limit + 1}
-      `),
+      `)
+      ),
       q.includeTotal
-        ? this.db.$queryRaw<Array<{ count: bigint }>>(Prisma.sql`
+        ? this.listRead(() =>
+            this.db.$queryRaw<Array<{ count: bigint }>>(Prisma.sql`
             SELECT COUNT(*) AS count
             FROM "session_meta" AS s
             ${countWhere}
           `)
+          )
         : Promise.resolve(null)
     ])
     const total = totalRows ? Number(totalRows[0]?.count ?? 0n) : null
@@ -1471,19 +1480,25 @@ export class PgSessionRepo implements SessionRepo {
       )
     `
     const [reps, totalRows] = await Promise.all([
-      this.db.$queryRaw<SessionMeta[]>(Prisma.sql`
+      this.listRead(() =>
+        this.db.$queryRaw<SessionMeta[]>(Prisma.sql`
         SELECT s.*
         FROM "session_meta" AS s
         ${pageWhere} AND ${emitAtMax}
         ORDER BY s."lastActivityAt" DESC, s."startedAt" DESC, s."id" DESC
         LIMIT ${q.limit + 1}
-      `),
+      `)
+      ),
       q.includeTotal
-        ? this.db.$queryRaw<Array<{ count: bigint }>>(Prisma.sql`
+        ? this.listRead(() =>
+            this.db.$queryRaw<Array<{ count: bigint }>>(Prisma.sql`
             SELECT
+              -- The key's 64-bit hash stands in for its four text columns: sorting those by locale was most of this query.
               (
                 SELECT COUNT(*) FROM (
-                  SELECT DISTINCT COALESCE(s."platform", 'slack'), s."tenantScope", s."channel", s."thread"
+                  SELECT DISTINCT hash_record_extended(
+                    ROW(COALESCE(s."platform", 'slack'), s."tenantScope", s."channel", s."thread"), 0
+                  )
                   FROM "session_meta" AS s
                   ${countWhere} AND s."channel" IS NOT NULL AND s."thread" IS NOT NULL
                 ) AS grouped
@@ -1493,6 +1508,7 @@ export class PgSessionRepo implements SessionRepo {
                 ${countWhere} AND (s."channel" IS NULL OR s."thread" IS NULL)
               ) AS count
           `)
+          )
         : Promise.resolve(null)
     ])
     const hasMore = reps.length > q.limit
@@ -1764,13 +1780,16 @@ export class PgSessionRepo implements SessionRepo {
 
     const integrationFacet = integrationFacetSql(q.codeHostHookIds ?? {})
     const [agents, integrations, channels, triggers] = await Promise.all([
-      this.db.$queryRaw<SessionAgentFacetDbRow[]>(Prisma.sql`
+      this.listRead(() =>
+        this.db.$queryRaw<SessionAgentFacetDbRow[]>(Prisma.sql`
         SELECT DISTINCT s."agentId"
         FROM "session_meta" AS s
         ${pageWhereSql(agentQuery, false)}
         ORDER BY s."agentId"
-      `),
-      this.db.$queryRaw<SessionFacetDbRow[]>(Prisma.sql`
+      `)
+      ),
+      this.listRead(() =>
+        this.db.$queryRaw<SessionFacetDbRow[]>(Prisma.sql`
         SELECT
           "id", "agentId", "platform", "channel", "triggeredBy",
           "channelName", "triggeredByName", "hookKind", "lastActivityAt", "startedAt"
@@ -1789,8 +1808,10 @@ export class PgSessionRepo implements SessionRepo {
           ORDER BY "facetValue", "lastActivityAt" DESC, "startedAt" DESC, "id" DESC
         ) AS latest
         ORDER BY "lastActivityAt" DESC, "startedAt" DESC, "id" DESC
-      `),
-      this.db.$queryRaw<SessionFacetDbRow[]>(Prisma.sql`
+      `)
+      ),
+      this.listRead(() =>
+        this.db.$queryRaw<SessionFacetDbRow[]>(Prisma.sql`
         SELECT
           "id", "agentId", "platform", "channel", "triggeredBy",
           "channelName", "triggeredByName", "hookKind", "lastActivityAt", "startedAt"
@@ -1805,8 +1826,10 @@ export class PgSessionRepo implements SessionRepo {
           ORDER BY s."channel", s."lastActivityAt" DESC, s."startedAt" DESC, s."id" DESC
         ) AS latest
         ORDER BY "lastActivityAt" DESC, "startedAt" DESC, "id" DESC
-      `),
-      this.db.$queryRaw<SessionFacetDbRow[]>(Prisma.sql`
+      `)
+      ),
+      this.listRead(() =>
+        this.db.$queryRaw<SessionFacetDbRow[]>(Prisma.sql`
         SELECT
           "id", "agentId", "platform", "channel", "triggeredBy",
           "channelName", "triggeredByName", "hookKind", "lastActivityAt", "startedAt"
@@ -1822,6 +1845,7 @@ export class PgSessionRepo implements SessionRepo {
         ) AS latest
         ORDER BY "lastActivityAt" DESC, "startedAt" DESC, "id" DESC
       `)
+      )
     ])
     return {
       agents: agents.map((row) => AgentId(row.agentId)),

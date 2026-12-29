@@ -104,8 +104,17 @@ describe('sessionViewerSql', () => {
     // the pair check is what keeps a scope from riding another scope's revision
     expect(arm.sql).toContain('"aclRevision"')
     expect(arm.sql).toContain('revokedAt')
-    expect(arm.values).toContain(1n)
-    expect(arm.values).toContain(2n)
+    // unnest pairs the two arrays by position, so the revisions must keep the scope ids' order
+    expect(arm.sql).toMatch(/unnest\(\?::uuid\[\], \?::bigint\[\]\)/)
+    const ids = arm.values
+      .map((value) => Array.isArray(value) && String(value[0]).startsWith('00000000-'))
+      .lastIndexOf(true)
+    expect(arm.values[ids]).toEqual(['00000000-0000-4000-8000-000000000000', '00000000-0000-4000-8000-000000000001'])
+    expect(arm.values[ids + 1]).toEqual(['1', '2'])
+  })
+
+  it('does not grow with the number of granted scopes', () => {
+    expect(sessionViewerSql(viewer(400))!.values).toHaveLength(sessionViewerSql(viewer(1))!.values.length)
   })
 
   it('keeps reading the live policy and scope tables, not the caller snapshot', () => {

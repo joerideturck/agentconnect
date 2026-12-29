@@ -138,9 +138,8 @@ export function sessionViewerSql(
   // re-enabling brings them back.
   if (snapshot.allowedScopes.length > 0) {
     const scopeIds = snapshot.allowedScopes.map((allowed) => allowed.id)
-    const grantedPairs = snapshot.allowedScopes.map(
-      (allowed) => Prisma.sql`(${allowed.id}::uuid, ${allowed.aclRevision}::bigint)`
-    )
+    // Two arrays rather than a parameter pair per scope: hundreds of grants cost more to plan than to read.
+    const scopeRevisions = snapshot.allowedScopes.map((allowed) => allowed.aclRevision.toString())
     externalArms.push(Prisma.sql`(
       ${s}."visibility" = 'external'::"SessionVisibility"
       AND ${s}."externalResolution" = 'settled'::"ExternalResolution"
@@ -157,7 +156,9 @@ export function sessionViewerSql(
           AND scope."orgId" = ${s}."orgId"
           AND scope."provider" = ${s}."externalProvider"
           AND scope."revokedAt" IS NULL
-          AND (scope."id", scope."aclRevision") IN (${Prisma.join(grantedPairs)})
+          AND (scope."id", scope."aclRevision") IN (
+            SELECT * FROM unnest(${scopeIds}::uuid[], ${scopeRevisions}::bigint[])
+          )
       )
     )`)
   }
