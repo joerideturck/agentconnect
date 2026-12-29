@@ -2129,6 +2129,29 @@ describe('GithubRunReporter', () => {
     expect(hooks.blockProjection).not.toHaveBeenCalled()
   })
 
+  it('scans for lost edges once a minute, and on every pass while a scan finds work or fails', async () => {
+    const clock = new FakeClock(NOW)
+    const repair = vi.fn(async () => 0)
+    const reporter = new GithubRunReporter({
+      hooks: { claimDueReviewProjections: vi.fn(async () => []) },
+      clock,
+      repair
+    } as unknown as ConstructorParameters<typeof GithubRunReporter>[0])
+
+    repair.mockResolvedValueOnce(100).mockRejectedValueOnce(new Error('database unavailable'))
+    await reporter.tick()
+    await reporter.tick()
+    await reporter.tick()
+    expect(repair).toHaveBeenCalledTimes(3)
+
+    clock.advance(59_999)
+    await reporter.tick()
+    expect(repair).toHaveBeenCalledTimes(3)
+    clock.advance(1)
+    await reporter.tick()
+    expect(repair).toHaveBeenCalledTimes(4)
+  })
+
   it('blocks required/status rows before token mint or GitHub I/O', async () => {
     const p = projection({ gateMode: 'required' })
     const fetchImpl = vi.fn(async () => Response.json({}))

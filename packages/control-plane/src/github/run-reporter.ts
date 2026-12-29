@@ -39,6 +39,8 @@ import { GithubService, GitCredDeniedError } from './service.js'
 const CHECK_NAME = 'AgentConnect PR Review'
 const LEGACY_CHECK_NAME_PREFIX = 'agentconnect/info/review/'
 const DEFAULT_INTERVAL_MS = 5_000
+/** Lifecycle edges converge as they commit; the repair scan covers reaped runs and an edge a crash or a failed write lost. */
+const REPAIR_INTERVAL_MS = 60_000
 const DEFAULT_LEASE_MS = 30_000
 const DEFAULT_BATCH_SIZE = 25
 const MAX_RECOVERY_PAGES = 10
@@ -353,8 +355,8 @@ export interface GithubRunReporterDeps {
   fetchImpl?: FetchLike
   baseUrl?: string
   log?: GithubRunReporterLog
-  /** Durable HookRun-to-projection repair, invoked before every periodic claim. */
-  repair?: () => Promise<unknown>
+  /** Durable HookRun-to-projection repair, invoked before a claim: every pass while it finds work, else once a minute. Answers how many runs it repaired. */
+  repair?: () => Promise<number>
 }
 
 /** Durable periodic worker for one informational Check projection per hook/SHA. */
@@ -367,6 +369,7 @@ export class GithubRunReporter {
   private started = false
   private running = false
   private rerunRequested = false
+  private nextRepairAt = 0
 
   constructor(private readonly deps: GithubRunReporterDeps) {
     this.workerId = deps.workerId ?? `github-run-reporter:${randomUUID()}`
@@ -411,9 +414,10 @@ export class GithubRunReporter {
       this.timer = undefined
     }
     try {
-      if (this.deps.repair) {
+      if (this.deps.repair && this.deps.clock.now() >= this.nextRepairAt) {
         try {
-          await this.deps.repair()
+          // A scan that found work may have left more behind its limit, so the next pass scans again.
+          if ((await this.deps.repair()) === 0) this.nextRepairAt = this.deps.clock.now() + REPAIR_INTERVAL_MS
         } catch (err) {
           // Existing durable projection work remains safe to process even when
           // the repair scan itself is temporarily unavailable.
